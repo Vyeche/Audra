@@ -1,15 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 — early preview (2026-11-30)
 
-Ready for contributors: you don't need a Babyface to help, and the helper cat gets livelier.
+Ready for contributors: you don't need a Babyface to help, the helper can be a figure you draw, and the cat gets livelier.
 
 - **Start here, no Babyface needed:** the README and CONTRIBUTING.md now open with how to build Audra and run its simulated unit, pick a starter issue, and find your way around the code.
 - **The cat pounces:** now and then it crouches low on its speaker, eyes wide and tail twitching, and hops up off it, landing with a little squash.
 - **Softer jumps:** in the air its body tilts with the arc, its legs stretch out going up and reach for the landing coming down. It takes off from its speaker's top and lands on top of one; the speaker fades where it left and fades in where it lands, or slides along under it on a short hop. No shadow floats in the air.
 - **Pointing:** a tidy dotted line from its paw toward the spot, and the point ends if the strip it points at scrolls away or folds.
 - **It stays with its menu:** while its right-click menu is open, the cat no longer wanders, jumps or walks off to rub. With Animations off, a jump in progress lands at once.
-- **Your own helper figure:** the cat can make way for a figure you draw (a robot, a dog, anything): a few PNG pictures and a small figure.json, and Audra walks it about, jumps it between headings, lets you pet it, and has it point and talk, just like the cat. Add one from Audra settings → App → **Add a figure…**; the labels, its menu and its sounds follow the figure shown. Bolt the robot comes as an example to copy, and [docs/figures/README.md](docs/figures/README.md) shows how. Share yours with a pull request.
+- **Your own helper figure:** the cat can make way for a figure you draw (a robot, a dog, anything): a few PNG pictures and a small figure.json, and Audra walks it about, jumps it between headings, lets you pet it, and has it point and talk, just like the cat. Audra settings → App: **Try Bolt the robot** (built in), **Add a figure…**, and **Which helper** to switch. The labels, the helper's menu and its sounds follow the figure shown. New to drawing sprites? The wiki's [Make Your Own Helper](https://github.com/Vyeche/Audra/wiki/Helper-Figures) starts from the beginning, and [docs/figures/README.md](docs/figures/README.md) has the details. Share yours with a pull request or the new **A helper figure** issue form.
+- **Ways to help:** starter issues for newcomers (build steps, themes, packaging, docs and the wiki, your own audio interface, drawing a figure), and the new-issue page links Discussions for questions, ideas and showing off.
+- **The README's tour** is re-recorded, the cat included.
 - **Steadier checks:** the Room EQ speed test no longer fails at random on busy shared machines.
 
 ## 0.1.5 — early preview (2026-11-30)
