@@ -3525,9 +3525,14 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     // the same switch; the owner, 2026-11-27: "also disable or enable the
     // cat").
     body = body.push(options_row_note(
-        "cat",
+        if state.figure.is_some() { "helper" } else { "cat" },
         segmented_row("on", "off", state.helper_cat, Some(Message::SetHelperCat(true)), Some(Message::SetHelperCat(false)), scale),
-        "The cat that walks about the window. Drag it, click to pet it, right-click for its menu.",
+        // Not always a cat (the owner, 2026-11-30).
+        if state.figure.is_some() {
+            "Your own figure, walking about the window. Drag it, click to pet it, right-click for its menu."
+        } else {
+            "The cat that walks about the window. Drag it, click to pet it, right-click for its menu."
+        },
         scale,
     ));
 

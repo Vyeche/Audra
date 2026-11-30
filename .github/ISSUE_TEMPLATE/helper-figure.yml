@@ -1,0 +1,39 @@
+name: A helper figure
+description: Share a figure you drew for Audra's helper, suggest an improvement to figures and animation, or report one that won't load.
+labels: ["helper figure", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for making something for Audra! How to draw one: [Make Your Own Helper](https://github.com/Vyeche/Audra/wiki/Helper-Figures) in the wiki. Just want to show it off? [Show and tell](https://github.com/Vyeche/Audra/discussions/categories/show-and-tell) is great for that.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it?
+      options:
+        - I made a figure and I'd like it added to Audra's collection
+        - An idea to make figures or their animation better
+        - My figure won't load or looks wrong
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Tell us about it
+      description: |
+        A figure: its name, and a screenshot of it in Audra. Attach its folder as a .zip (figure.json and the PNG pictures), or link your pull request.
+        An idea: what you'd like a figure to do or have (a new pose, a sound, reacting to the music...).
+        A problem: what Audra says under "Which helper" in Audra settings → App, and your figure.json.
+    validations:
+      required: true
+  - type: input
+    id: license
+    attributes:
+      label: Licence (for a figure to add)
+      description: So others may use it, for example CC-BY-4.0 (credit you) or CC0-1.0 (no conditions). It must be your own drawing.
+  - type: checkboxes
+    id: own
+    attributes:
+      label: For a figure to add
+      options:
+        - label: I drew these pictures myself (or they're under a licence that lets me share them), and none copies a character from another game, show or brand.

@@ -2,6 +2,17 @@
 
 Thanks for helping. Audra is an early preview: a Linux mixer for the RME Babyface Pro FS in the spirit of TotalMix FX. **It has been tried on one Babyface (the author's)**, so reports from people with other units and setups are worth a lot.
 
+## Start here (no Babyface needed)
+
+1. **Build and run the simulation.** Install Rust (stable) and, on Debian, Ubuntu or Pop!_OS, `sudo apt install build-essential pkg-config libasound2-dev libudev-dev`. Then:
+   ```sh
+   AUDRA_MOCK_DEMO=1 cargo run --release -p audra -- --mock
+   ```
+   That's a simulated Babyface with a small studio set up, so every page and control works.
+2. **Pick something.** Issues labelled [good first issue](https://github.com/Vyeche/Audra/labels/good%20first%20issue) are small and say where to look; [help wanted](https://github.com/Vyeche/Audra/labels/help%20wanted) ones are bigger. Comment on one to say you're on it, or ask in [Discussions](https://github.com/Vyeche/Audra/discussions).
+3. **Find your way around.** [docs/architecture.md](docs/architecture.md) has the parts. Most of the app is in `crates/app/src/`; `app.rs` is big, so search it rather than read it whole.
+4. **Send it.** Run the gauntlet (below) and open a pull request. You'll get a reply within a few days.
+
 ## Reporting a problem or an idea
 
 Use the issue forms. They ask for what happened, the steps, whether it was the simulation or a real unit, and your driver and system. If a sound could hurt ears or gear (feedback, a sudden loud burst, a mic in the speakers), tick "Sounds wrong or unsafe": those go first.

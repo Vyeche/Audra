@@ -10,6 +10,7 @@
 //! ```
 
 mod about;
+mod figure;
 mod helper;
 mod control;
 mod assist;

@@ -1324,6 +1324,19 @@ pub enum Message {
     SetTips(bool),
     /// The helper cat beside the tips, on or off.
     SetHelperCat(bool),
+    /// Which helper: a figure of the user's own (its folder's name), or
+    /// none for the cat.
+    SetHelperFigure(Option<String>),
+    /// Add a figure: pick its folder (`FigureAddPicked`), copied into the
+    /// figures folder and shown.
+    FigureAdd,
+    FigureAddPicked(Option<std::path::PathBuf>),
+    /// The figures folder in the file manager.
+    FiguresOpen,
+    /// How to make a figure (docs/figures/README.md), in the browser.
+    FiguresGuide,
+    /// Bolt the robot, the built-in example, added and shown.
+    FigureTryExample,
     /// The helper cat: poked (a press and release on it), dragged to a
     /// point in the window, let go there (`helper::on_pointer`).
     CatPoke,
@@ -2021,6 +2034,14 @@ pub struct TuxMix {
     /// Which cat: a boy, a girl or neither (the owner, 2026-11-29: "give
     /// the cat different genders", "allow the user to customize that").
     pub cat_kind: crate::helper::CatKind,
+    /// A figure of the user's own drawn instead of the cat (`figure.rs`;
+    /// the owner, 2026-11-30: "folks can ... add their own figure"), its
+    /// folder's name, and the one loaded.
+    pub helper_figure: Option<String>,
+    pub figure: Option<std::sync::Arc<crate::figure::Figure>>,
+    /// The figures found when Audra started: each folder's name and its
+    /// figure's name, or why it can't be used.
+    pub figures_found: Vec<(String, Result<String, String>)>,
     /// Where the cat is in its band and its walk (`helper::tick`).
     pub cat: crate::helper::CatState,
     /// The FX send (left, right) and return (left, right) meters.
@@ -3215,6 +3236,9 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         made_heard: None,
         helper_cat: true,
         cat_kind: crate::helper::CatKind::Neither,
+        helper_figure: None,
+        figure: None,
+        figures_found: Vec::new(),
         cat: crate::helper::CatState::default(),
         fx_meters: std::array::from_fn(|_| MeterAnim::new()),
         fx_presets: Default::default(),
@@ -4873,6 +4897,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         tips_off: !state.tips,
         helper_cat_off: !state.helper_cat,
         cat_kind: Some(state.cat_kind.key().to_string()),
+        helper_figure: state.helper_figure.clone(),
         milestones_off: !state.milestone_cards,
         small_wins_off: !state.small_wins,
         plain_names_off: !state.plain_names,
@@ -5127,6 +5152,10 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.tips = !prefs.tips_off;
     state.helper_cat = !prefs.helper_cat_off;
     state.cat_kind = prefs.cat_kind.as_deref().map(crate::helper::CatKind::from_key).unwrap_or_default();
+    // People's own figures: the chosen one loaded, or the cat if it can't
+    // be.
+    state.helper_figure = prefs.helper_figure.clone();
+    find_figures(state);
     state.milestone_cards = !prefs.milestones_off;
     state.small_wins = !prefs.small_wins_off;
     state.plain_names = !prefs.plain_names_off;
@@ -6618,6 +6647,12 @@ fn is_undoable(message: &Message) -> bool {
             | Message::CatMenu(..)
             | Message::CatMenuClose
             | Message::CatPick(_)
+            | Message::SetHelperFigure(_)
+            | Message::FigureAdd
+            | Message::FigureAddPicked(_)
+            | Message::FiguresOpen
+            | Message::FiguresGuide
+            | Message::FigureTryExample
             | Message::RouteMenu(_)
             | Message::RoomEq(_)
             | Message::ToggleRoomEq
@@ -9191,6 +9226,45 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             // A menu left open on a hidden cat would hold Escape once.
             crate::helper::close_menu(state);
         }
+        Message::FigureAdd => {
+            return Task::perform(
+                async { rfd::AsyncFileDialog::new().set_title("Pick a figure's folder (with its figure.json)").pick_folder().await.map(|f| f.path().to_path_buf()) },
+                Message::FigureAddPicked,
+            );
+        }
+        Message::FigureAddPicked(None) => {}
+        Message::FigureAddPicked(Some(from)) => figure_added(state, crate::figure::add(&from)),
+        Message::FigureTryExample => figure_added(state, crate::figure::add_example()),
+        Message::FiguresOpen => {
+            if let Some(dir) = crate::figure::dir() {
+                let _ = std::fs::create_dir_all(&dir);
+                open_url(&dir.to_string_lossy());
+            }
+        }
+        Message::FiguresGuide => open_url("https://github.com/Vyeche/Audra/wiki/Helper-Figures"),
+        Message::SetHelperFigure(id) => {
+            // Loaded now (its pictures decoded once); one that can't load
+            // leaves the cat.
+            let loaded = id.as_ref().and_then(|id| crate::figure::dir().map(|d| d.join(id))).map(|path| crate::figure::load(&path));
+            match loaded {
+                Some(Ok(f)) => {
+                    state.helper_figure = id;
+                    state.figure = Some(std::sync::Arc::new(f));
+                }
+                Some(Err(why)) => {
+                    state.helper_figure = None;
+                    state.figure = None;
+                    if let Some(row) = state.figures_found.iter_mut().find(|(i, _)| Some(i) == id.as_ref()) {
+                        row.1 = Err(why);
+                    }
+                }
+                None => {
+                    state.helper_figure = None;
+                    state.figure = None;
+                }
+            }
+            state.prefs_dirty = true;
+        }
         Message::CatPoke | Message::CatDrag(..) | Message::CatDrop(..) | Message::CatMenu(..) | Message::CatMenuClose | Message::CatPick(_) => crate::helper::on_pointer(state, &message),
         Message::CatHead(on) => crate::helper::head_hover(state, on, Instant::now()),
         Message::SetRecordFx(unit, on) => {
@@ -9593,7 +9667,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.room_eq_off_armed = None;
             state.show_settings = !state.show_settings;
             if state.show_settings && state.settings_page == SettingsPage::App {
-                refresh_recordings(state);
+                app_page_opened(state);
             }
             // One dialog at a time: F2 from About opens Settings in its place.
             if state.show_settings {
@@ -9610,7 +9684,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.settings_page = page;
             state.settings_reset_open = false;
             if page == SettingsPage::App {
-                refresh_recordings(state);
+                app_page_opened(state);
             }
         }
         Message::NextSetAside(id) => state.next_set_aside = Some(id),
@@ -9710,7 +9784,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             state.show_room_eq = false;
             state.room_eq_off_armed = None;
             if page == SettingsPage::App {
-                refresh_recordings(state);
+                app_page_opened(state);
             }
             state.show_settings = true;
             state.show_about = false;
@@ -13379,6 +13453,12 @@ fn switch_row_why(
 /// critique: Ø and M/S explained only on hover left keyboard users and
 /// first-timers guessing).
 pub(crate) fn switch_row_note(label: &'static str, note: &'static str, on: bool, message: Option<Message>, scale: f32) -> Element<'static, Message> {
+    switch_row_words(label, label.to_string(), note.to_string(), on, message, scale)
+}
+
+/// A switch row whose words change (the helper's, named for the figure
+/// shown), reached by the keyboard as `id` whatever they say.
+fn switch_row_words(id: &'static str, label: String, note: String, on: bool, message: Option<Message>, scale: f32) -> Element<'static, Message> {
     let message = message.map(|m| Message::Switched(!on, Box::new(m)));
     let (w, h, k) = (30.0 * scale, 16.0 * scale, 12.0 * scale);
     let inert = message.is_none();
@@ -13401,7 +13481,7 @@ pub(crate) fn switch_row_note(label: &'static str, note: &'static str, on: bool,
         .style(theme::list_row(true, None))
         .on_press_maybe(message.clone())
         .into();
-    crate::keyfocus::reach_press(label, row, message, theme::RADIUS_SM * scale)
+    crate::keyfocus::reach_press(id, row, message, theme::RADIUS_SM * scale)
 }
 
 /// A switch row waiting for its second press: its note says what that
@@ -14549,17 +14629,135 @@ fn reset_mix_section(state: &TuxMix) -> Element<'_, Message> {
 /// "Your cat": a boy (a collar with a bell), a girl (a bow) or neither.
 fn cat_kind_row(state: &TuxMix, scale: f32) -> Element<'static, Message> {
     use crate::helper::{CatKind, CatPick};
+    if state.figure.is_some() {
+        return column![].into();
+    }
     let cells: Vec<(&'static str, bool, Option<Message>)> = [CatKind::Boy, CatKind::Girl, CatKind::Neither]
         .into_iter()
         .map(|k| (k.label(), state.cat_kind == k, Some(Message::CatPick(CatPick::Kind(k)))))
         .collect();
     row![
         text("Your cat").size(theme::TEXT_SM * scale).color(theme::text_sec()).width(Length::Shrink),
-        container(sidebar::segmented(&cells, scale)).width(Length::Fixed(240.0 * scale)),
+        container(sidebar::segmented(&cells, scale)).width(Length::Fill),
     ]
     .spacing(theme::SPACE_SM * scale)
     .align_y(iced::Alignment::Center)
     .into()
+}
+
+/// Looks in the figures folder: each figure's name, or why it can't be
+/// used, and the chosen one loaded (the cat when it's gone or broken).
+/// The choice itself (`helper_figure`) is kept when its figure is gone or
+/// broken for now (Fable's review: one broken mid-edit became the cat, and
+/// the next save dropped the choice): the cat shows until it's fixed.
+fn find_figures(state: &mut TuxMix) {
+    state.figures_found = crate::figure::discover();
+    let chosen = state.helper_figure.clone().filter(|id| state.figures_found.iter().any(|(i, f)| i == id && f.is_ok()));
+    state.figure = chosen.and_then(|id| {
+        let loaded = crate::figure::dir().map(|d| crate::figure::load(&d.join(&id)))?;
+        match loaded {
+            Ok(f) => Some(std::sync::Arc::new(f)),
+            Err(why) => {
+                if let Some(row) = state.figures_found.iter_mut().find(|(i, _)| *i == id) {
+                    row.1 = Err(why);
+                }
+                None
+            }
+        }
+    });
+}
+
+/// The App page opened, however it was reached: its recordings read, and
+/// the figures folder looked in again (a figure put there by hand shows
+/// without a restart).
+fn app_page_opened(state: &mut TuxMix) {
+    refresh_recordings(state);
+    find_figures(state);
+}
+
+/// A figure was just added: shown, and the helper switched on so it's
+/// seen (Fable's review: added with the helper off, "Say hello!" showed
+/// nothing).
+fn figure_added(state: &mut TuxMix, added: Result<String, String>) {
+    match added {
+        Ok(id) => {
+            state.helper_figure = Some(id);
+            find_figures(state);
+            state.prefs_dirty = true;
+            if let Some(f) = state.figure.clone() {
+                state.helper_cat = true;
+                state.notice = Some((format!("{} is here. Say hello!", f.name), Instant::now()));
+                if state.ui_sounds {
+                    crate::sounds::play(crate::sounds::Sound::Done, state.ui_sound_db);
+                }
+                return;
+            }
+            state.helper_figure = None;
+            state.notice = Some(("That figure can't be shown: Audra settings \u{2192} App says why.".to_string(), Instant::now()));
+        }
+        Err(why) => state.notice = Some((format!("That figure can't be added: {why}"), Instant::now())),
+    }
+    if state.ui_sounds {
+        crate::sounds::play(crate::sounds::Sound::Nope, state.ui_sound_db);
+    }
+}
+
+/// "Which helper": the cat or a figure people made (`docs/custom-figures.md`),
+/// shown only when there are figures in `figures/`; one that can't load
+/// says why under it.
+fn figure_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
+    // Adding one (the owner, 2026-11-30: "we should have a way for users
+    // to add others"): always offered, so people find it.
+    if state.figures_found.is_empty() {
+        // Something to try at once: Bolt, built in (Fable's review: the
+        // words led with "figure.json" and gave nothing to try).
+        let keys = row![
+            verb_key("Try Bolt the robot", Message::FigureTryExample, scale),
+            verb_key("Add a figure\u{2026}", Message::FigureAdd, scale),
+            verb_key("How to make one", Message::FiguresGuide, scale),
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .wrap();
+        return column![
+            text("Not just a cat: the helper can be a robot, a dog, anything you draw.").size(theme::TEXT_SM * scale).color(theme::text_sec()),
+            keys,
+        ]
+        .spacing(theme::SPACE_TIGHT * scale)
+        .padding([0.0, (theme::SPACE_SM + 2.0) * scale])
+        .into();
+    }
+    let keys = row![
+        verb_key("Add a figure\u{2026}", Message::FigureAdd, scale),
+        verb_key("Open folder", Message::FiguresOpen, scale),
+        verb_key("How to make one", Message::FiguresGuide, scale),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .wrap();
+    // Lit as drawn: the cat while a chosen figure can't be shown.
+    let mut cells: Vec<(&str, bool, Option<Message>)> = vec![("The cat", state.figure.is_none(), Some(Message::SetHelperFigure(None)))];
+    for (id, f) in &state.figures_found {
+        if let Ok(name) = f {
+            cells.push((name.as_str(), state.figure.is_some() && state.helper_figure.as_ref() == Some(id), Some(Message::SetHelperFigure(Some(id.clone())))));
+        }
+    }
+    let mut col = column![row![
+        text("Which helper").size(theme::TEXT_SM * scale).color(theme::text_sec()).width(Length::Shrink),
+        container(sidebar::segmented(&cells, scale)).width(Length::Fill),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .align_y(iced::Alignment::Center)]
+    .spacing(theme::SPACE_TIGHT * scale);
+    // Credit where it's due: who drew the figure shown, and its licence.
+    if let Some(fig) = state.figure.as_ref().filter(|f| !f.author.trim().is_empty()) {
+        let licence = if fig.license.trim().is_empty() { String::new() } else { format!(" ({})", fig.license.trim()) };
+        col = col.push(text(format!("{} by {}{licence}", fig.name, fig.author.trim())).size(theme::TEXT_SM * scale).color(theme::text_sec()));
+    }
+    for (id, f) in &state.figures_found {
+        if let Err(why) = f {
+            col = col.push(text(format!("{id}: {why}")).size(theme::TEXT_SM * scale).color(theme::text_sec()));
+        }
+    }
+    col.push(keys).into()
 }
 
 /// Learning as you go (`tricks`): the cards' switch, how many tricks are
@@ -14576,16 +14774,27 @@ fn learning_section(state: &TuxMix) -> Element<'_, Message> {
             scale,
         ),
         // The helper cat (the owner, 2026-11-26): its own switch.
-        switch_row_note(
+        // Named for the helper shown (the owner, 2026-11-30: "it wont
+        // always be a cat ... the labels should change depending on cat or
+        // bolt etc.").
+        switch_row_words(
             "The helper cat",
-            "It walks about the window; drag it, click to pet it, right-click for its menu",
+            match &state.figure {
+                Some(f) => format!("The helper: {}", f.name),
+                None => "The helper cat".to_string(),
+            },
+            format!("{} walks about the window; drag it, click to pet it, right-click for its menu", crate::helper::helper_name(state, true)),
             state.helper_cat,
             Some(Message::SetHelperCat(!state.helper_cat)),
             scale,
         ),
         // Which cat (the owner, 2026-11-29: "allow the user to customize
-        // that"); the cat's own menu has it too.
+        // that"); the cat's own menu has it too. Not while a figure is
+        // shown: it would change nothing.
         cat_kind_row(state, scale),
+        // The cat or a figure of the user's own (`figure.rs`), and adding
+        // one.
+        figure_row(state, scale),
         // Its own switch (the owner, 2026-11-14): tips off no longer hides
         // the wins.
         // A short label and a grey line under it (critique #51: the long
