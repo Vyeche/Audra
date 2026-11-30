@@ -16,10 +16,11 @@
 //! (`widgets::overhang::perch`): the open floor at a row's end, beside the
 //! Matrix's grid, the page's empty foot, and, for its first size, the row
 //! headings and the top bar's gap, only where its ears stay clear of keys
-//! (`room_above`, `pick_perches`). Between them it walks a walkway along the
-//! window's foot (`PERCH_GROUND`), see-through over the busy areas the
-//! layout marks (`busy_areas`). Resting, it sits on its speaker; it goes to
-//! another spot by walking off the end (through a door on open floor). Drag it anywhere: let go near a
+//! (`room_above`, `pick_perches`). Resting, it sits on its speaker; it
+//! jumps from one spot to another (`Leap`), or along one floor where a page
+//! has a single spot, and now and then pounces where it sits. It's never
+//! see-through (the old walkway along the window's foot, `PERCH_GROUND`,
+//! and its doors are gone). Drag it anywhere: let go near a
 //! perch it sits there, elsewhere it stays a while, then pops back. Click
 //! it to pet it; right-click it for its menu (something to say, a tip, your
 //! badges, nap, stay, which cat, hide). Its mouth moves while its words are new (lip sync) and sings
@@ -352,6 +353,9 @@ pub struct Pose {
     /// they are in their rake (radians).
     pub claw: f32,
     pub rake: f32,
+    /// In the air, its body tilted along the arc (radians, nose up
+    /// positive): up going up, down coming down.
+    pub pitch: f32,
 }
 
 /// The cat's life: on which perch and where along it (0 to 1), the walk
@@ -418,11 +422,6 @@ pub struct CatState {
     /// and when it may do the next.
     act: Option<(Act, Instant)>,
     next_act: Option<Instant>,
-    /// The doors of its last trip between open floors: the one it left
-    /// through (perch, end, when it went through) closing behind it, and
-    /// the one it came out of (perch, end, when it opened).
-    door_left: Option<(u8, f32, Instant)>,
-    door_came: Option<(u8, f32, Instant)>,
     /// A rub's start (after it has walked to the panel it rubs against)
     /// and which way it leans: 1 left, -1 right, 0 in place.
     rub_at: Option<Instant>,
@@ -500,6 +499,21 @@ impl Leap {
         }
         let k = ((t - self.fly) / LAND).clamp(0.0, 1.0);
         (self.to, (std::f32::consts::PI * k).sin() * 0.7, 0.0)
+    }
+
+    /// Its body's tilt `a` seconds in: along the arc's slope, half of it
+    /// and at most a quarter turn's fifth, eased in and out with the
+    /// flight (Fable's review: level and stiff in the air).
+    fn pitch(&self, a: f32, s: f32) -> f32 {
+        let t = a - CROUCH;
+        if t <= 0.0 || t >= self.fly {
+            return 0.0;
+        }
+        let k = t / self.fly;
+        let high = (0.35 * self.from.distance(self.to)).clamp(30.0 * s, 140.0 * s);
+        let dy = (self.to.y - self.from.y) - high * 4.0 * (1.0 - 2.0 * k);
+        let dx = (self.to.x - self.from.x).abs().max(1.0);
+        (0.5 * (-dy).atan2(dx)).clamp(-0.45, 0.45) * (std::f32::consts::PI * k).sin().sqrt()
     }
 }
 
@@ -584,7 +598,7 @@ enum TipSpot {
 
 impl Default for CatState {
     fn default() -> Self {
-        CatState { perch: None, x: 0.5, walk: None, leaving_for: None, gone: None, popped: None, next_walk: None, held: None, dropped: None, poked: None, pokes: 0, bubble: None, head_since: None, flinch: None, back: None, was_connected: false, seen_connected: false, said: Vec::new(), glance: None, nod: None, menu: None, petted: None, napping: false, woke: None, staying: false, likes: None, aww: None, tilt: None, angry: None, pets: Vec::new(), act: None, next_act: None, door_left: None, door_came: None, rub_at: None, rub_dir: 0.0, purred: false, was_on_air: false, was_dozing: false, babble: None, visit: None, solid_seen: Vec::new(), leap: None, point: None, fussed: None, clawing: false, touched: None, marks_gen: 0 }
+        CatState { perch: None, x: 0.5, walk: None, leaving_for: None, gone: None, popped: None, next_walk: None, held: None, dropped: None, poked: None, pokes: 0, bubble: None, head_since: None, flinch: None, back: None, was_connected: false, seen_connected: false, said: Vec::new(), glance: None, nod: None, menu: None, petted: None, napping: false, woke: None, staying: false, likes: None, aww: None, tilt: None, angry: None, pets: Vec::new(), act: None, next_act: None, rub_at: None, rub_dir: 0.0, purred: false, was_on_air: false, was_dozing: false, babble: None, visit: None, solid_seen: Vec::new(), leap: None, point: None, fussed: None, clawing: false, touched: None, marks_gen: 0 }
     }
 }
 
@@ -1188,17 +1202,21 @@ pub fn tick(state: &mut TuxMix, now: Instant) {
             state.cat.x = l.x;
         }
     }
-    // Pointing ends with its words (`cat_state` showed it pointing forever).
-    if let Some((_, at)) = state.cat.point {
+    // Pointing ends with its words (`cat_state` showed it pointing forever),
+    // or when the strip it points at scrolls away or folds (its ring would
+    // sit on whatever moved in there).
+    if let Some((target, at)) = state.cat.point {
         let hold = state.cat.bubble.as_ref().map_or(3.0, |(w, _)| bubble_for(w));
-        if now.saturating_duration_since(at).as_secs_f32() > hold + 0.5 {
+        let gone = !crate::widgets::overhang::spots().iter().any(|(_, r)| r.contains(target));
+        if gone || now.saturating_duration_since(at).as_secs_f32() > hold + 0.5 {
             state.cat.point = None;
         }
     }
     // A jump under way: it lands on its new spot when it's done; nothing
     // else moves it meanwhile.
     if let Some(l) = state.cat.leap {
-        if now.saturating_duration_since(l.start).as_secs_f32() >= l.secs() {
+        // Animations switched off mid-jump: it's simply there.
+        if still(state) || now.saturating_duration_since(l.start).as_secs_f32() >= l.secs() {
             state.cat.leap = None;
             state.cat.perch = Some(l.perch);
             state.cat.x = l.x;
@@ -1337,16 +1355,8 @@ pub fn tick(state: &mut TuxMix, now: Instant) {
                     here.iter().map(|(id, _)| *id).find(|id| Some(*id) != cat.perch).or(cat.perch).unwrap_or(next)
                 };
                 let from_right = cat.x > 0.5;
-                // Through a door on open floor (the owner, 2026-11-29: "it
-                // should animate or opens a door and closes doors").
-                cat.door_left = cat.perch.filter(|id| is_floor(*id)).map(|id| (id, if from_right { 1.0 } else { 0.0 }, now));
                 cat.perch = Some(next);
                 cat.x = if from_right { 0.0 } else { 1.0 };
-                cat.door_came = is_floor(next).then_some((next, cat.x, now));
-                // Through a door, it opens first, then the cat steps out
-                // (Fable's review: they came at the same moment).
-                let lead = if cat.door_came.is_some() { DOOR_OPEN } else { 0.0 };
-                let now = now + Duration::from_secs_f32(lead);
                 cat.popped = Some(now);
                 if state.ui_sounds {
                     crate::sounds::play(crate::sounds::Sound::Chirp, state.ui_sound_db - 6.0);
@@ -1384,7 +1394,9 @@ pub fn tick(state: &mut TuxMix, now: Instant) {
             Some(_) => {}
         }
     }
-    if acting {
+    // Busy with an act, or its menu open: it stays put (a jump or a stroll
+    // would leave the menu pointing at an empty spot).
+    if acting || cat.menu.is_some() {
         cat.next_walk = cat.next_walk.map(|w| w.max(now + Duration::from_secs(2)));
         state.cat = cat;
         return;
@@ -1407,8 +1419,7 @@ pub fn tick(state: &mut TuxMix, now: Instant) {
                 return;
             }
             // On the one open floor there is (the owner's 1264 px window
-            // has one), out through a door at one end and in at the other
-            // (Fable's review: there were no doors to see).
+            // has one), a jump along it to another place on it.
             let others = if others.is_empty() && cat.perch.is_some_and(is_floor) { cat.perch.into_iter().collect() } else { others };
             // The ground is for getting about: off it as soon as there's an
             // empty spot, and the empty spots come first (it rests there,
@@ -1417,7 +1428,7 @@ pub fn tick(state: &mut TuxMix, now: Instant) {
             // transparent when switching between screens"; Fable's round 4:
             // on a page with one empty spot it was the only other place, so
             // it went see-through over the grid): between empty spots only,
-            // through doors; on one floor, out one end and in the other.
+            // by jumping; on one floor, along it.
             let on_ground = cat.perch == Some(PERCH_GROUND);
             let solid: Vec<u8> = others.iter().copied().filter(|id| *id != PERCH_GROUND).collect();
             let solid = if solid.is_empty() && cat.perch.is_some_and(is_floor) { cat.perch.into_iter().collect() } else { solid };
@@ -1501,7 +1512,7 @@ fn plan_rub_to(state: &mut TuxMix, now: Instant, end: Option<f32>) {
     let s = cat_scale(state.ui_scale);
     state.cat.purred = false;
     state.cat.act = None;
-    let free = !state.cat.staying && !state.cat.napping && state.cat.visit.is_none() && state.cat.leap.is_none() && state.cat.dropped.is_none() && state.cat.held.is_none() && state.cat.gone.is_none() && state.cat.leaving_for.is_none() && state.cat.perch != Some(PERCH_GROUND);
+    let free = !state.cat.staying && !state.cat.napping && state.cat.menu.is_none() && state.cat.visit.is_none() && state.cat.leap.is_none() && state.cat.dropped.is_none() && state.cat.held.is_none() && state.cat.gone.is_none() && state.cat.leaving_for.is_none() && state.cat.perch != Some(PERCH_GROUND);
     let here = perches(state);
     let perch = state.cat.perch.and_then(|p| here.iter().find(|(id, _)| *id == p)).copied();
     match perch.filter(|(id, _)| free && *id != PERCH_TOP_BAR && state.animations) {
@@ -1621,7 +1632,7 @@ fn notice(state: &mut TuxMix, now: Instant) {
         if now >= start && a >= 0.18 && a < RUB && !state.cat.purred && !on_air && !cross && !state.cat.clawing {
             state.cat.purred = true;
             if state.ui_sounds {
-                crate::sounds::play(crate::sounds::Sound::Purr, state.ui_sound_db);
+                crate::sounds::play(cat_or_figure(state, crate::sounds::Sound::Purr), state.ui_sound_db);
             }
         }
     }
@@ -1781,11 +1792,10 @@ pub fn moving(state: &TuxMix) -> bool {
     let now = Instant::now();
     let fresh = |at: Option<Instant>, d: f32| at.is_some_and(|at| now.saturating_duration_since(at).as_secs_f32() < d);
     let c = &state.cat;
-    // A stretch, a scratch, a rub, a pet and a door's swing are motion too
-    // (Fable's review: in a quiet app they ran at 2 frames a second).
+    // A stretch, a scratch, a rub and a pet are motion too (Fable's
+    // review: in a quiet app they ran at 2 frames a second).
     let acting = c.act.is_some_and(|(act, at)| fresh(Some(at), act.secs()));
-    let doors = c.door_left.is_some_and(|d| fresh(Some(d.2), DOOR_SHUT + DOOR_FADE)) || c.door_came.is_some_and(|d| fresh(Some(d.2), DOOR_OPEN + EXIT + 0.45 + DOOR_SHUT + DOOR_FADE));
-    acting || doors || c.visit.is_some() || c.leap.is_some() || fresh(c.rub_at, RUB) || fresh(c.petted, PET) || c.walk.is_some() || c.gone.is_some() || c.held.is_some() || fresh(c.popped, POP) || fresh(c.poked, WOBBLE) || fresh(c.bubble.as_ref().map(|b| b.1), TALK) || fresh(c.head_since, SHOO_DWELL + 0.2) || fresh(c.flinch, FLINCH) || fresh(c.back, CHEER) || fresh(c.nod, NOD)
+    acting || c.visit.is_some() || c.leap.is_some() || fresh(c.rub_at, RUB) || fresh(c.petted, PET) || c.walk.is_some() || c.gone.is_some() || c.held.is_some() || fresh(c.popped, POP) || fresh(c.poked, WOBBLE) || fresh(c.bubble.as_ref().map(|b| b.1), TALK) || fresh(c.head_since, SHOO_DWELL + 0.2) || fresh(c.flinch, FLINCH) || fresh(c.back, CHEER) || fresh(c.nod, NOD)
 }
 
 /// The pointer on the cat: a poke (a wobble and a tip or badges), a drag
@@ -1820,8 +1830,9 @@ pub fn on_pointer(state: &mut TuxMix, message: &Message) {
             if state.cat.pets.len() >= ANGRY_PETS && !still(state) {
                 state.cat.angry = Some(now);
                 // A sharp mew: "enough!" (its meow's job now that it talks).
+                // Someone's own figure isn't a cat: no mew, a plain "nope".
                 if state.ui_sounds {
-                    crate::sounds::play(crate::sounds::Sound::Meow, state.ui_sound_db);
+                    crate::sounds::play(if state.figure.is_some() { crate::sounds::Sound::Nope } else { crate::sounds::Sound::Meow }, state.ui_sound_db);
                 }
                 state.cat.pets.clear();
                 state.cat.petted = None;
@@ -1831,7 +1842,7 @@ pub fn on_pointer(state: &mut TuxMix, message: &Message) {
                 return;
             }
             if state.ui_sounds {
-                crate::sounds::play(crate::sounds::Sound::Purr, state.ui_sound_db);
+                crate::sounds::play(cat_or_figure(state, crate::sounds::Sound::Purr), state.ui_sound_db);
             }
             state.cat.petted = Some(now);
         }
@@ -1911,7 +1922,7 @@ fn pick_from_menu(state: &mut TuxMix, pick: CatPick, now: Instant, s: f32) {
         CatPick::Hide => {
             state.helper_cat = false;
             state.prefs_dirty = true;
-            state.notice = Some(("The cat is hidden. Bring it back on the View page, or in Audra settings \u{2192} App.".to_string(), now));
+            state.notice = Some((format!("{} is hidden. Bring it back on the View page, or in Audra settings \u{2192} App.", helper_name(state, true)), now));
         }
         CatPick::Talk => talk(state, now, s),
     }
@@ -2006,7 +2017,6 @@ const TAP: f32 = 0.7;
 /// words or its menu would jump across the window with it; Fable's review:
 /// a nap snapped it back to where the walk began).
 fn settle(state: &mut TuxMix, now: Instant, s: f32) {
-    leave_door(state, now);
     if let (Some((from, to, start, pace)), Some(r)) = (state.cat.walk, state.cat.perch.and_then(|p| perches(state).into_iter().find(|(id, _)| *id == p)).map(|(_, r)| r)) {
         let whole = walk_secs(to - from, r.width, s, pace);
         let k = if whole > 0.0 { (now.saturating_duration_since(start).as_secs_f32() / whole).clamp(0.0, 1.0) } else { 1.0 };
@@ -2016,14 +2026,6 @@ fn settle(state: &mut TuxMix, now: Instant, s: f32) {
     }
     if state.cat.gone.is_none() {
         state.cat.leaving_for = None;
-    }
-}
-
-/// Stopped on its way through a door (to talk, nap, stay, open its menu,
-/// or picked up): the door shuts rather than vanishing (Fable's review).
-fn leave_door(state: &mut TuxMix, now: Instant) {
-    if let (Some(id), Some(_), Some((_, to, _, Pace::Off))) = (state.cat.perch.filter(|id| is_floor(*id)), state.cat.leaving_for, state.cat.walk) {
-        state.cat.door_left = Some((id, to, now));
     }
 }
 
@@ -2061,14 +2063,13 @@ fn on_pointer_drag(state: &mut TuxMix, message: &Message, now: Instant, s: f32) 
     match *message {
         Message::CatDrag(x, y) => {
             state.cat.act = None;
-            leave_door(state, now);
-            // Picked up, it wakes (Fable's review: it was carried asleep).
+                    // Picked up, it wakes (Fable's review: it was carried asleep).
             if state.cat.napping {
                 state.cat.napping = false;
                 state.cat.woke = Some(now);
             }
             if state.cat.held.is_none() && state.ui_sounds {
-                crate::sounds::play(crate::sounds::Sound::Purr, state.ui_sound_db);
+                crate::sounds::play(cat_or_figure(state, crate::sounds::Sound::Purr), state.ui_sound_db);
             }
             state.cat.held = Some(Point::new(x, y));
             state.cat.head_since = None;
@@ -2314,7 +2315,9 @@ pub fn overlay<'a>(state: &TuxMix) -> Element<'a, Message> {
     let (spot, pop) = spot_and_size(c, now);
     let mut pose = pose_now(state, now);
     let age = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at).as_secs_f32());
-    if let Some(a) = age(c.poked).filter(|a| *a < WOBBLE) {
+    // A capture's pet (`AUDRA_CAT_PET`) bounces as a click does, so the
+    // bounce can be checked in pictures (Fable's review couldn't see it).
+    if let Some(a) = age(c.poked).filter(|a| *a < WOBBLE).or(pinned_pet().filter(|a| *a < WOBBLE)) {
         pose.hop = hop_height(a * HOP / WOBBLE);
         pose.joy = 1.0;
     }
@@ -2375,6 +2378,26 @@ pub fn overlay<'a>(state: &TuxMix) -> Element<'a, Message> {
                 pose.joy = pose.joy.max(0.5);
                 pose.tail_up = pose.tail_up.min(-0.6 * pose.loaf);
             }
+            Act::Pounce if a < POUNCE => {
+                // Down low and wiggling (0.9 s: the tail twitching, the
+                // body rocking a touch), up off its speaker (0.35 s), a
+                // give on landing.
+                let ease = |k: f32| k * k * (3.0 - 2.0 * k);
+                let low = if a < 0.9 { ease((a / 0.25).min(1.0)) } else { 1.0 - ease(((a - 0.9) / 0.12).min(1.0)) };
+                // A give on landing: a short squash back down.
+                let give = if (1.25..1.45).contains(&a) { 0.35 * (std::f32::consts::PI * (a - 1.25) / 0.2).sin() } else { 0.0 };
+                pose.loaf = (0.8 * low).max(give);
+                pose.lean = if a < 0.9 { 0.035 * (std::f32::consts::TAU * 3.2 * a).sin() * low } else { 0.0 };
+                pose.tail = (std::f32::consts::TAU * 4.0 * a).sin();
+                pose.tail_up = pose.tail_up.min(-0.3 * low);
+                pose.ears = -0.6;
+                pose.lids = 0.0;
+                pose.mouth = 0.0;
+                if (0.9..1.25).contains(&a) {
+                    pose.hop = pose.hop.max(18.0 * (std::f32::consts::PI * (a - 0.9) / 0.35).sin());
+                    pose.stretch = pose.stretch.max(0.35 * (std::f32::consts::PI * (a - 0.9) / 0.35).sin());
+                }
+            }
             Act::Groom if a < GROOM => {
                 // Paw up (0.3 s), three licks, a wipe over its ear and back,
                 // paw down (the last 0.3 s).
@@ -2395,6 +2418,7 @@ pub fn overlay<'a>(state: &TuxMix) -> Element<'a, Message> {
         let (_, crouch, air) = l.at(t, visit_scale_or(&l));
         pose.crouch = crouch;
         pose.leap = air;
+        pose.pitch = l.pitch(t, visit_scale_or(&l));
         pose.tail_up = pose.tail_up.max(0.6 * air);
     }
     // A rub leans toward the panel it walked to, its cheek leading; in
@@ -2455,8 +2479,8 @@ pub fn overlay<'a>(state: &TuxMix) -> Element<'a, Message> {
         }
     }
     let kind = pinned_kind().unwrap_or(state.cat_kind);
-    let doors = doors_now(state, now);
-    let cat: Element<'a, Message> = canvas::Canvas::new(Roamer { spot, held_at: c.held, pose, pop, bubble, scale: state.ui_scale, follow, glance, kind, heart: petted, doors, menu_open: c.menu.is_some(), ring, pointing, claw_side })
+    let leap_ends = pinned_leap().or_else(|| c.leap.map(|l| (l, now.saturating_duration_since(l.start).as_secs_f32()))).map(|(l, t)| (l.from, l.to, (t / l.secs()).clamp(0.0, 1.0), CROUCH / l.secs(), (CROUCH + l.fly) / l.secs()));
+    let cat: Element<'a, Message> = canvas::Canvas::new(Roamer { spot, held_at: c.held, pose, pop, bubble, scale: state.ui_scale, follow, glance, kind, heart: petted, menu_open: c.menu.is_some(), ring, pointing, claw_side, leap_ends, figure: state.figure.clone() })
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -2540,6 +2564,10 @@ enum Act {
     LookAround,
     /// It lies down on its speaker for a while, paws tucked, eyes heavy.
     Loaf,
+    /// It crouches low on its speaker, eyes wide and tail twitching, then
+    /// hops up and lands back on it (the owner's pick, 2026-11-30:
+    /// livelier hops where a page has room for it in one place only).
+    Pounce,
 }
 
 impl Act {
@@ -2550,6 +2578,7 @@ impl Act {
             Act::Groom => GROOM,
             Act::LookAround => LOOK_AROUND,
             Act::Loaf => LOAF,
+            Act::Pounce => POUNCE,
         }
     }
 }
@@ -2560,12 +2589,13 @@ const STRETCH: f32 = 2.2;
 const GROOM: f32 = 3.0;
 const LOOK_AROUND: f32 = 2.6;
 const LOAF: f32 = 9.0;
+const POUNCE: f32 = 1.6;
 const ACT_EVERY: (f32, f32) = (18.0, 55.0);
 
 /// The next thing it does by itself: by chance, weighted, never the one it
 /// did last.
 fn pick_act(last: Option<Act>, r: f32) -> Act {
-    let all = [(Act::LookAround, 0.34), (Act::Stretch, 0.22), (Act::Groom, 0.22), (Act::Loaf, 0.22)];
+    let all = [(Act::LookAround, 0.28), (Act::Stretch, 0.18), (Act::Groom, 0.18), (Act::Loaf, 0.18), (Act::Pounce, 0.18)];
     let open: Vec<(Act, f32)> = all.into_iter().filter(|(a, _)| Some(*a) != last).collect();
     let total: f32 = open.iter().map(|(_, w)| w).sum();
     let mut x = r.clamp(0.0, 0.9999) * total;
@@ -2590,140 +2620,28 @@ fn pinned_act() -> Option<(Act, f32)> {
             "groom" | "scratch" => Act::Groom,
             "look" => Act::LookAround,
             "loaf" => Act::Loaf,
+            "pounce" => Act::Pounce,
             _ => return None,
         };
         Some((act, it.next().and_then(|t| t.trim().parse().ok()).unwrap_or(0.5)))
     })
 }
 
-/// A door at the end of an open floor (`perch`, `end` 0 left or 1
-/// right), `open` 0 shut to 1 wide, `alpha` 0 gone to 1 there; or a
-/// capture's door beside a pinned cat (`at`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct DoorView {
-    perch: u8,
-    end: f32,
-    at: Option<Point>,
-    open: f32,
-    alpha: f32,
+/// What the helper is called: "the cat", or a figure of the user's own by
+/// its name ("Bolt"), with a capital to start a sentence.
+pub fn helper_name(state: &TuxMix, capital: bool) -> String {
+    match &state.figure {
+        Some(f) => f.name.clone(),
+        None if capital => "The cat".into(),
+        None => "the cat".into(),
+    }
 }
 
-/// The doors' timing, in seconds: one shows this long before the cat
-/// reaches it, fades in, opens, and once the cat is through, shuts and
-/// fades.
-const DOOR_LEAD: f32 = 1.1;
-const DOOR_IN: f32 = 0.2;
-const DOOR_OPEN: f32 = 0.4;
-const DOOR_SHUT: f32 = 0.35;
-const DOOR_FADE: f32 = 0.3;
-
-/// The doors of the cat's trip between open floors at `now` (none on the
-/// headings or the top bar: a door there would stand over the strips'
-/// keys, so it goes off the end as before).
-fn doors_now(state: &TuxMix, now: Instant) -> Vec<DoorView> {
-    let c = &state.cat;
-    let ramp = |t: f32, from: f32, len: f32| ((t - from) / len).clamp(0.0, 1.0);
-    let ease = |k: f32| k * k * (3.0 - 2.0 * k);
-    let since = |at: Instant| now.saturating_duration_since(at).as_secs_f32();
-    let mut out = Vec::new();
-    if let Some(open) = pinned_door() {
-        if let Some(p) = pinned_at() {
-            out.push(DoorView { perch: 0, end: 0.0, at: Some(p), open, alpha: 1.0 });
-        }
-    }
-    let shut_after = |t: f32, open_by: f32| {
-        // Open, then shut and fade from `open_by`.
-        let open = ease(ramp(t, 0.0, DOOR_OPEN)) * (1.0 - ease(ramp(t, open_by, DOOR_SHUT)));
-        let alpha = ramp(t, 0.0, DOOR_IN) * (1.0 - ramp(t, open_by + DOOR_SHUT, DOOR_FADE));
-        (open, alpha)
-    };
-    // Walking up to the door it'll leave by, and going through.
-    if let (Some(id), true) = (c.perch.filter(|id| is_floor(*id)), c.leaving_for.is_some()) {
-        let s = cat_scale(state.ui_scale);
-        if let Some((from, to, start, Pace::Off)) = c.walk.filter(|w| now >= w.2) {
-            let width = perches(state).into_iter().find(|(p, _)| *p == id).map_or(200.0, |(_, r)| r.width);
-            let left = walk_secs(to - from, width, s, Pace::Off) - since(start);
-            let t = DOOR_LEAD - left;
-            if t >= 0.0 {
-                out.push(DoorView { perch: id, end: to, at: None, open: ease(ramp(t, DOOR_IN * 0.5, DOOR_OPEN)), alpha: ramp(t, 0.0, DOOR_IN) });
-            }
-        } else if let Some((at, _)) = c.gone {
-            // Waiting at the end for the door, or going through it.
-            let t = DOOR_LEAD - at.saturating_duration_since(now).as_secs_f32();
-            out.push(DoorView { perch: id, end: if c.x < 0.5 { 0.0 } else { 1.0 }, at: None, open: ease(ramp(t, DOOR_IN * 0.5, DOOR_OPEN)), alpha: ramp(t, 0.0, DOOR_IN) });
-        }
-    }
-    // Shutting behind it.
-    if let Some((id, end, at)) = c.door_left {
-        let t = since(at);
-        let open = 1.0 - ease(ramp(t, 0.0, DOOR_SHUT));
-        let alpha = 1.0 - ramp(t, DOOR_SHUT, DOOR_FADE);
-        if alpha > 0.0 {
-            out.push(DoorView { perch: id, end, at: None, open, alpha });
-        }
-    }
-    // The one it comes out of: open as it steps out, shut once it's clear.
-    if let Some((id, end, at)) = c.door_came {
-        let (open, alpha) = shut_after(since(at), DOOR_OPEN + EXIT + 0.45);
-        if alpha > 0.0 {
-            out.push(DoorView { perch: id, end, at: None, open, alpha });
-        }
-    }
-    out
+/// A cat's own sound (its purr), or a figure's: a chirp (the owner,
+/// 2026-11-30: "it wont always be a cat").
+fn cat_or_figure(state: &TuxMix, cat: crate::sounds::Sound) -> crate::sounds::Sound {
+    if state.figure.is_some() { crate::sounds::Sound::Chirp } else { cat }
 }
-
-/// A capture's pinned door beside its pinned cat (`AUDRA_CAT_DOOR`: how
-/// far open, 0 to 1).
-fn pinned_door() -> Option<f32> {
-    static PIN: OnceLock<Option<f32>> = OnceLock::new();
-    *PIN.get_or_init(|| std::env::var("AUDRA_CAT_DOOR").ok()?.trim().parse().ok())
-}
-
-/// A little door standing on the floor, its foot's middle at `foot`, at
-/// the cat's scale `s`: a frame, a wooden panel hinged on the left that
-/// narrows as it swings open on a warm lit doorway, and a knob. The
-/// layout follows Strata's draft (34 by 58, a 3 frame), which stopped
-/// short; drawn by Claude.
-fn door(f: &mut Pen<'_>, foot: Point, s: f32, open: f32, alpha: f32) {
-    if alpha <= 0.0 {
-        return;
-    }
-    let fade = |c: Color| Color { a: c.a * alpha, ..c };
-    let (w, h, fr) = (34.0 * s, 58.0 * s, 3.0 * s);
-    let (l, top) = (foot.x - w / 2.0, foot.y - h);
-    let edge = Stroke::default().with_color(fade(ink())).with_width(1.2 * s).with_line_join(canvas::LineJoin::Round);
-    f.fill(&ellipse(foot, 15.0 * s, 2.4 * s), Color { a: 0.28 * alpha, ..Color::BLACK });
-    // The frame, rounded at the top, and the doorway in it.
-    let frame = Path::rounded_rectangle(Point::new(l, top), Size::new(w, h), (6.0 * s).into());
-    f.fill(&frame, fade(mix(WOOD, Color::BLACK, 0.3)));
-    f.stroke(&frame, edge);
-    let (il, it, iw, ih) = (l + fr, top + fr, w - 2.0 * fr, h - fr);
-    let way = Path::rounded_rectangle(Point::new(il, it), Size::new(iw, ih), (4.0 * s).into());
-    // The room beyond: dim when it's shut, lit as it opens.
-    f.fill(&way, fade(mix(mix(WOOD, Color::BLACK, 0.55), DOOR_LIGHT, open.clamp(0.0, 1.0))));
-    // The panel, hinged on the left, narrowing as it swings toward you.
-    let pw = iw * (1.0 - 0.85 * open.clamp(0.0, 1.0));
-    let panel = Path::rounded_rectangle(Point::new(il, it), Size::new(pw, ih), (4.0 * s).into());
-    f.fill(&panel, fade(WOOD));
-    f.stroke(&panel, edge);
-    if pw > 10.0 * s {
-        let m = 3.5 * s;
-        for (y0, hh) in [(it + m, ih * 0.38), (it + ih * 0.5, ih * 0.4)] {
-            let inset = Path::rounded_rectangle(Point::new(il + m, y0), Size::new(pw - 2.0 * m, hh), (2.0 * s).into());
-            f.fill(&inset, fade(mix(WOOD, Color::BLACK, 0.18)));
-        }
-    }
-    if open < 0.6 {
-        let knob = Path::circle(Point::new(il + pw - 4.5 * s, it + ih * 0.52), 1.8 * s);
-        f.fill(&knob, fade(BELL));
-        f.stroke(&knob, Stroke { width: 0.8 * s, ..edge });
-    }
-    f.stroke(&way, edge);
-}
-
-/// The door's wood and the light beyond it.
-const WOOD: Color = Color { r: 0.62, g: 0.42, b: 0.27, a: 1.0 };
-const DOOR_LIGHT: Color = Color { r: 1.0, g: 0.86, b: 0.56, a: 1.0 };
 
 /// How long a pet shows: the squint, the smile and the heart.
 const PET: f32 = 1.6;
@@ -2735,8 +2653,8 @@ fn menu_layer<'a>(state: &TuxMix, cat: Rectangle) -> Element<'a, Message> {
     use iced::widget::{button, column, container, mouse_area, opaque, text};
     let ui = state.ui_scale;
     let c = &state.cat;
-    let item = |label: &'static str, pick: CatPick| {
-        button(text(label).size(crate::theme::TEXT_SM * ui))
+    let item = |label: &str, pick: CatPick| {
+        button(text(label.to_string()).size(crate::theme::TEXT_SM * ui))
             .width(Length::Fill)
             .padding([4.0 * ui, 10.0 * ui])
             .style(crate::theme::ghost_button)
@@ -2755,10 +2673,11 @@ fn menu_layer<'a>(state: &TuxMix, cat: Rectangle) -> Element<'a, Message> {
         item("My badges", CatPick::Badges),
         if asleep { item("Wake up", CatPick::Wake) } else { item("Take a nap", CatPick::Nap) },
         if c.staying { item("Wander about", CatPick::Wander) } else { item("Stay here", CatPick::Stay) },
-        // The same segmented track as Audra settings' "Your cat".
-        container(crate::sidebar::segmented(&cells, ui)).padding([3.0 * ui, 4.0 * ui]),
-        item("Hide the cat", CatPick::Hide),
     ]
+    // The same segmented track as Audra settings' "Your cat" (not for a
+    // figure of the user's own: it would change nothing).
+    .push(state.figure.is_none().then(|| container(crate::sidebar::segmented(&cells, ui)).padding([3.0 * ui, 4.0 * ui])))
+    .push(item(&format!("Hide {}", helper_name(state, false)), CatPick::Hide))
     .spacing(1.0 * ui)
     .width(Length::Fixed(MENU_W * ui));
     // Presses on the card's own padding stay on it (they closed it).
@@ -3052,8 +2971,6 @@ struct Roamer {
     kind: CatKind,
     /// Petted this long ago (seconds): a heart floats up.
     heart: Option<f32>,
-    /// The doors to draw, behind it.
-    doors: Vec<DoorView>,
     /// Its menu is open: a right press elsewhere closes it.
     menu_open: bool,
     /// Where it taps a control for a tip, and how far the ring has spread
@@ -3063,6 +2980,13 @@ struct Roamer {
     pointing: Option<Point>,
     /// Scratching the panel on this side (-1 left, 1 right): its paw there.
     claw_side: Option<f32>,
+    /// A jump under way: where it took off and lands, how far through it
+    /// is (0 to 1), and where its crouch ends and its landing starts (the
+    /// same scale), for its speaker fading out and in there.
+    leap_ends: Option<(Point, Point, f32, f32, f32)>,
+    /// A figure of the user's own, drawn instead of the cat
+    /// (`docs/custom-figures.md`).
+    figure: Option<std::sync::Arc<crate::figure::Figure>>,
 }
 
 /// What the pointer can catch: the cat's body and its speaker, the lower
@@ -3304,32 +3228,59 @@ impl canvas::Program<Message> for Roamer {
         // flashes see-through.
         let ghost = fade_ghost(target);
         let mut f = Pen { f: &mut frame, a: ghost };
-        // The doors behind it, where its trip goes through one.
-        let here = usable(s, self.scale);
-        for d in &self.doors {
-            let foot = match d.at {
-                Some(p) => Some(Point::new(p.x - 34.0 * s, p.y)),
-                None => here.iter().find(|(id, _)| *id == d.perch).map(|(id, r)| {
-                    // Just inside the floor's end, where it steps off.
-                    let at = feet_on(*id, *r, d.end, s);
-                    Point::new(at.x + if d.end < 0.5 { -6.0 } else { 6.0 } * s, at.y)
-                }),
-            };
-            if let Some(foot) = foot {
-                // Doors are solid whatever the cat is (Fable's review).
-                door(&mut Pen { f: &mut *f.f, a: 1.0 }, foot, s, d.open, d.alpha);
-            }
-        }
         let feet = Point::new(feet.x, feet.y - pose.hop * s);
         // Fully shrunk away (the end of going off a perch): no cat, not a
         // dot; its words stay (Fable's review: they blinked).
         if self.pop <= 0.0 {
+        } else if let Some(fig) = &self.figure {
+            // Someone's own figure: its picture for what the cat is doing.
+            let airborne = matches!(self.spot, Spot::Leap { .. }) || self.leap_ends.is_some_and(|(_, _, k, crouch_end, land_start)| k > crouch_end && k < land_start);
+            if !airborne {
+                ground_shadow(&mut f, Point::new(feet.x, feet.y + pose.hop * s), 30.0 * m * s, s);
+            }
+            draw_figure(&mut f, fig, figure_pose(airborne, walking, self.heart.is_some(), self.pointing.is_some(), self.bubble.is_some(), pose.doze), feet, s * self.pop.max(0.05), mirror, step, self.follow);
         } else if walking || (self.on_ground() && !on_speaker) {
             // Side on, on four legs that step with the ground it covers;
             // pausing on the walkway it stands so, legs still (Fable's
             // review: it sat down over controls).
-            ground_shadow(&mut f, Point::new(feet.x, feet.y + pose.hop * s), 40.0 * 0.78 * m * s, s);
-            cat_side(&mut f, feet, s * m, pose, line, &grey_fur(self.kind), walking);
+            // Jumping: its speaker stays where it took off, fading, and
+            // fades in where it lands (Fable's review: it vanished at
+            // take-off and snapped back on landing).
+            // It crouches on its speaker's top and takes off from there,
+            // and lands back on top of it (17 of its units up).
+            let mut stand = feet;
+            if let Some((from, to, k, crouch_end, land_start)) = self.leap_ends {
+                let sm = s * m;
+                let ghost = f.a;
+                if from.distance(to) < 75.0 * s {
+                    // A short hop along one floor (the owner's window gives
+                    // 27-60 px ones): one speaker slides along under it
+                    // with it, rather than fading out and back almost in
+                    // place (Fable's review).
+                    let along = ((k - crouch_end) / (land_start - crouch_end).max(0.01)).clamp(0.0, 1.0);
+                    let e = along * along * (3.0 - 2.0 * along);
+                    let at = Point::new(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
+                    speaker_box(&mut f, Point::new(at.x, at.y - 26.0 * sm), sm, Pose::default(), line, false);
+                    stand.y -= 17.0 * sm;
+                } else {
+                    let gone = 1.0 - ((k - crouch_end) / 0.3).clamp(0.0, 1.0);
+                    let back = ((k - (land_start - 0.2)) / 0.2).clamp(0.0, 1.0);
+                    for (at, alpha) in [(from, gone), (to, back)] {
+                        if alpha > 0.01 {
+                            let mut faded = Pen { f: &mut *f.f, a: ghost * alpha };
+                            speaker_box(&mut faded, Point::new(at.x, at.y - 26.0 * sm), sm, Pose::default(), line, false);
+                        }
+                    }
+                    stand.y -= 17.0 * sm * gone.max(back);
+                }
+            }
+            // No shadow sailing through the air with it (Fable's review);
+            // on the ground, under it.
+            let airborne = self.leap_ends.is_some_and(|(_, _, k, crouch_end, land_start)| k > crouch_end && k < land_start);
+            if !airborne {
+                ground_shadow(&mut f, Point::new(feet.x, feet.y + pose.hop * s), 40.0 * 0.78 * m * s, s);
+            }
+            cat_side(&mut f, stand, s * m, pose, line, &grey_fur(self.kind), walking);
         } else if !on_speaker {
             let k = 0.78 * m;
             let c = Point::new(feet.x, feet.y - 26.0 * k * s);
@@ -3337,11 +3288,15 @@ impl canvas::Program<Message> for Roamer {
             cat_walking_tail(&mut f, c, s * m, pose);
             cat(&mut f, c, s, k, pose, line, &grey_fur(self.kind), true);
         } else {
-            // Sitting on its speaker: the speaker's foot at the feet.
+            // Sitting on its speaker: the speaker's foot at the feet. A hop
+            // lifts the cat only; the speaker stays on the floor (Fable's
+            // review: the pounce lifted the box with it, a bounce, not a
+            // hop off it).
             let sm = s * m;
             let c = Point::new(feet.x, feet.y - 26.0 * sm);
+            let floor = Point::new(c.x, c.y + pose.hop * s);
             ground_shadow(&mut f, Point::new(feet.x, feet.y + pose.hop * s), 40.0 * sm, s);
-            speaker_box(&mut f, c, sm, pose, line, false);
+            speaker_box(&mut f, floor, sm, pose, line, false);
             let up = Point::new(c.x, c.y - 7.0 * sm);
             let at = Point::new(up.x, up.y - 5.0 * sm);
             sitting_tail(&mut f, at, sm * 0.78, pose);
@@ -3390,6 +3345,60 @@ impl canvas::Program<Message> for Roamer {
             _ => mouse::Interaction::None,
         }
     }
+}
+
+/// Which of a figure's poses fits what the cat is doing, the first that
+/// applies: jumping, walking, just petted, pointing at a tip, talking,
+/// napping, else sitting.
+fn figure_pose(jumping: bool, walking: bool, petted: bool, pointing: bool, talking: bool, napping: bool) -> crate::figure::Pose {
+    use crate::figure::Pose;
+    [(jumping, Pose::Jump), (walking, Pose::Walk), (petted, Pose::Pet), (pointing, Pose::Point), (talking, Pose::Talk), (napping, Pose::Sleep)]
+        .into_iter()
+        .find_map(|(yes, pose)| yes.then_some(pose))
+        .unwrap_or(Pose::Sit)
+}
+
+/// The window's clock for a figure's pictures playing in turn.
+fn figure_clock() -> f32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f32()
+}
+
+/// A figure's picture standing at `feet`: as tall as its `height` (120 is
+/// the cat's, the height `cat_box` and `head_box` catch), its own feet on
+/// the floor, facing left when `mirror`. Walking plays its pictures with
+/// the steps; the others play four a second, and stay on the first with
+/// Animations off (`moving` false).
+fn draw_figure(f: &mut Pen, fig: &crate::figure::Figure, pose: crate::figure::Pose, feet: Point, s: f32, mirror: bool, step: f32, moving: bool) {
+    use crate::figure::Pose;
+    let frames = fig.frames(pose);
+    let n = frames.len().max(1);
+    let t = if moving { figure_clock() } else { 0.0 };
+    let i = match pose {
+        // One round of its walking pictures for each full step cycle.
+        Pose::Walk => (step.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * n as f32) as usize,
+        // Sitting, napping (and a missing pose shown as sitting): the
+        // first picture held, the others a blink at the end of every
+        // four seconds (Fable's review: four a second, Bolt's eyes were
+        // shut half the time).
+        Pose::Sit | Pose::Sleep => {
+            let k = t % 4.0;
+            if n > 1 && k > 3.75 { 1 + ((k - 3.75) / 0.25 * (n - 1) as f32) as usize } else { 0 }
+        }
+        _ if !fig.has(pose) => 0,
+        // Talking, pointing, petted, jumping: four a second.
+        _ => (t * 4.0) as usize,
+    };
+    let Some(pic) = frames.get(i % n) else { return };
+    let k = fig.height * 0.6 * s / pic.height as f32;
+    let (w, h) = (pic.width as f32 * k, pic.height as f32 * k);
+    // Facing the other way than its pictures: the mirrored copy, its feet
+    // measured from the other side.
+    let flip = mirror == fig.faces_right;
+    let fx = if flip { pic.width as f32 - fig.feet.0 } else { fig.feet.0 } * k;
+    let at = Rectangle { x: feet.x - fx, y: feet.y - fig.feet.1 * k, width: w, height: h };
+    let handle = if flip { &pic.flipped } else { &pic.handle };
+    f.f.draw_image(at, iced::advanced::image::Image::new(handle.clone()).opacity(f.a));
 }
 
 /// The speech bubble beside the cat: its words in lines of at most 34
@@ -4055,12 +4064,17 @@ fn cat(f: &mut Pen<'_>, c: Point, s: f32, k: f32, pose: Pose, line: Stroke, fur:
             let (dx, dy) = (t.x - paw.x, t.y - paw.y);
             let len = dx.hypot(dy);
             let accent = crate::theme::accent();
-            for i in 1..=6 {
-                let along = (5.0 + 7.0 * i as f32) * u;
+            // Spread toward a far target, but never so far apart they read
+            // as stray marks on the controls (Fable's reviews: six dots
+            // stopped short; nine spread over 400 px looked like specks on
+            // keys and meters). Past twelve the ring carries it.
+            let gap = ((len - 16.0 * u) / 9.0).clamp(7.0 * u, 13.0 * u);
+            for i in 1..=12 {
+                let along = 5.0 * u + gap * i as f32;
                 if along > len - 10.0 * u {
                     break;
                 }
-                let a = 0.8 * (1.0 - i as f32 / 7.0) * k;
+                let a = 0.8 * (1.0 - i as f32 / 13.0) * k;
                 f.fill(&Path::circle(Point::new(paw.x + dx / len * along, paw.y + dy / len * along), 1.6 * u), Color { a, ..accent });
             }
         }
@@ -4306,17 +4320,26 @@ fn cat_side(f: &mut Pen<'_>, feet: Point, sm: f32, pose: Pose, line: Stroke, fur
     let dir = if pose.mirror { -1.0 } else { 1.0 };
     let pi = std::f32::consts::PI;
     let ph = pose.step;
-    let p = |x: f32, y: f32| Point::new(feet.x + dir * x * u, feet.y + y * u);
-    let ground = |x: f32, y: f32| Point::new(feet.x + dir * x * u, feet.y + y * u);
+    // In the air the whole body tilts along the arc about its middle.
+    let (sn, cs) = (-pose.pitch * dir).sin_cos();
+    let mid = Point::new(feet.x, feet.y - 18.0 * u);
+    let turn = |q: Point| Point::new(mid.x + (q.x - mid.x) * cs - (q.y - mid.y) * sn, mid.y + (q.x - mid.x) * sn + (q.y - mid.y) * cs);
+    let p = |x: f32, y: f32| turn(Point::new(feet.x + dir * x * u, feet.y + y * u));
+    let ground = |x: f32, y: f32| turn(Point::new(feet.x + dir * x * u, feet.y + y * u));
     // A foot on the ground for half its step goes back under the body as
     // fast as the body goes on (`STRIDE`), so it stays put; the other half
     // it swings forward in a low arc. Standing, it's under its hip.
     let reach = pi / 2.0 * STRIDE / (0.78 * SIZE);
     let foot = |hip_x: f32, phase: f32| -> (Point, f32) {
         if pose.leap > 0.0 {
-            // In the air: front legs reaching forward, back legs back.
-            let reach_out = if hip_x > 0.0 { 7.0 } else { -8.0 } * pose.leap;
-            return (ground(hip_x + reach_out, -3.0 * pose.leap), 3.0 * pose.leap);
+            // In the air: going up, stretched out (front legs forward,
+            // back legs back); coming down, the front legs reach down for
+            // the landing and the back ones tuck under.
+            let up = (pose.pitch / 0.45).clamp(-1.0, 1.0);
+            let (down, rise) = ((-up).max(0.0), up.max(0.0));
+            let l = pose.leap;
+            let (x, y) = if hip_x > 0.0 { (7.0 + 2.0 * rise - 1.0 * down, -3.0 + 2.5 * down) } else { (-8.0 - 3.0 * rise + 5.0 * down, -3.0 - 3.0 * down) };
+            return (ground(hip_x + x * l, y * l), 3.0 * l);
         }
         if !walking || pose.crouch > 0.0 {
             return (ground(hip_x, 0.0), 0.0);
@@ -4408,7 +4431,7 @@ fn cat_side(f: &mut Pen<'_>, feet: Point, sm: f32, pose: Pose, line: Stroke, fur
     // Its face on the front, forward of the body so the body shows behind
     // it, as big as when it sits (head only).
     let hk = 0.78;
-    let head_c = Point::new(feet.x + dir * 14.0 * u, feet.y + (shoulder_y - 14.0) * u);
+    let head_c = turn(Point::new(feet.x + dir * 14.0 * u, feet.y + (shoulder_y - 14.0) * u));
     // `cat` puts the head's middle 6 of its units over its own centre.
     let c = Point::new(head_c.x, head_c.y + 6.0 * sm * hk);
     cat(f, c, sm, hk, Pose { mirror: false, step: 0.0, ..pose }, line, fur, false);
@@ -4537,7 +4560,7 @@ mod tests {
     fn only_a_press_on_the_cat_is_caught() {
         // Everything else passes through to the mixer under the layer (a
         // mute beside the cat still mutes: checked with the probe too).
-        let roamer = Roamer { spot: Spot::At(Point::new(300.0, 200.0)), held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: true, glance: None, kind: CatKind::Neither, heart: None, doors: Vec::new(), menu_open: false, ring: None, pointing: None, claw_side: None };
+        let roamer = Roamer { spot: Spot::At(Point::new(300.0, 200.0)), held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: true, glance: None, kind: CatKind::Neither, heart: None, menu_open: false, ring: None, pointing: None, claw_side: None, leap_ends: None, figure: None };
         let bounds = Rectangle { x: 0.0, y: 0.0, width: 1280.0, height: 725.0 };
         let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         let mut hold = Hold::default();
@@ -4552,7 +4575,7 @@ mod tests {
 
     #[test]
     fn the_eyes_follow_the_pointer_without_catching_it() {
-        let roamer = Roamer { spot: Spot::At(Point::new(300.0, 200.0)), held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: true, glance: None, kind: CatKind::Neither, heart: None, doors: Vec::new(), menu_open: false, ring: None, pointing: None, claw_side: None };
+        let roamer = Roamer { spot: Spot::At(Point::new(300.0, 200.0)), held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: true, glance: None, kind: CatKind::Neither, heart: None, menu_open: false, ring: None, pointing: None, claw_side: None, leap_ends: None, figure: None };
         let bounds = Rectangle { x: 0.0, y: 0.0, width: 1280.0, height: 725.0 };
         let moved = canvas::Event::Mouse(mouse::Event::CursorMoved { position: Point::ORIGIN });
         let mut hold = Hold::default();
@@ -4626,7 +4649,7 @@ mod tests {
     fn the_bubble_steps_aside_under_the_pointer() {
         let words = "Tip: Double-click a fader to put it back at 0 dB".to_string();
         // Animations off: no following, but the bubble still steps aside.
-        let roamer = Roamer { spot: Spot::At(Point::new(300.0, 400.0)), held_at: None, pose: Pose::default(), pop: 1.0, bubble: Some((words.clone(), 0.5)), scale: 1.0, follow: false, glance: None, kind: CatKind::Neither, heart: None, doors: Vec::new(), menu_open: false, ring: None, pointing: None, claw_side: None };
+        let roamer = Roamer { spot: Spot::At(Point::new(300.0, 400.0)), held_at: None, pose: Pose::default(), pop: 1.0, bubble: Some((words.clone(), 0.5)), scale: 1.0, follow: false, glance: None, kind: CatKind::Neither, heart: None, menu_open: false, ring: None, pointing: None, claw_side: None, leap_ends: None, figure: None };
         let size = Size::new(1280.0, 725.0);
         let (r, below, _) = bubble_layout(Point::new(300.0, 400.0), &words, 1.0, 1.0, size);
         assert!(!below && r.y + r.height < 400.0, "above the cat");
@@ -4654,79 +4677,23 @@ mod tests {
     // Drafted by Strata (Qwen), checked by Claude.
     #[test]
     fn its_acts_vary_and_never_repeat() {
-        // Test 1: For every last in [None, Some(each of the four acts)] and r in 0.0, 0.01, ..., 0.99 (100 steps), pick_act(last, r) never returns `last`.
-        for &last_opt in &[None, Some(Act::LookAround), Some(Act::Stretch), Some(Act::Groom), Some(Act::Loaf)] {
-            for i in 0..100 {
-                let r = (i as f32) / 100.0;
-                let result = pick_act(last_opt, r);
-                if let Some(last) = last_opt {
-                    assert_ne!(result, last, "pick_act returned last act for last={:?}, r={}", last, r);
-                }
+        let all = [(Act::LookAround, 0.28), (Act::Stretch, 0.18), (Act::Groom, 0.18), (Act::Loaf, 0.18), (Act::Pounce, 0.18)];
+        // Never the same act twice in a row, for any roll (and rolls out
+        // of range don't panic).
+        for last in std::iter::once(None).chain(all.iter().map(|(a, _)| Some(*a))) {
+            for i in -5..=105 {
+                let got = pick_act(last, i as f32 / 100.0);
+                assert!(Some(got) != last, "{got:?} again after {last:?}");
             }
         }
-
-        // Test 2: With last = None, sweeping r over 1000 even steps in [0, 1), each act's share is within 0.02 of its weight (LookAround 0.34, the others 0.22).
-        let mut counts = [0u32; 4]; // LookAround, Stretch, Scratch, Loaf
-        for i in 0..1000 {
-            let r = (i as f32) / 1000.0;
-            let result = pick_act(None, r);
-            match result {
-                Act::LookAround => counts[0] += 1,
-                Act::Stretch => counts[1] += 1,
-                Act::Groom => counts[2] += 1,
-                Act::Loaf => counts[3] += 1,
-            }
+        // Fresh: each act about as often as its weight.
+        let share = |last: Option<Act>, act: Act| (0..1000).filter(|i| pick_act(last, *i as f32 / 1000.0) == act).count() as f32 / 1000.0;
+        for (act, w) in all {
+            assert!((share(None, act) - w).abs() < 0.02, "{act:?}");
         }
-        let total = 1000.0;
-        let shares = [
-            counts[0] as f32 / total,
-            counts[1] as f32 / total,
-            counts[2] as f32 / total,
-            counts[3] as f32 / total,
-        ];
-        let expected_weights = [0.34, 0.22, 0.22, 0.22];
-        for i in 0..4 {
-            assert!(
-                (shares[i] - expected_weights[i]).abs() < 0.02,
-                "Act {} share {:.4} not within 0.02 of expected {:.2}",
-                i, shares[i], expected_weights[i]
-            );
-        }
-
-        // Test 3: With last = Some(Act::LookAround), the three others each get a share within 0.02 of 1/3.
-        let mut counts_last_la = [0u32; 3]; // Stretch, Scratch, Loaf
-        for i in 0..1000 {
-            let r = (i as f32) / 1000.0;
-            let result = pick_act(Some(Act::LookAround), r);
-            match result {
-                Act::Stretch => counts_last_la[0] += 1,
-                Act::Groom => counts_last_la[1] += 1,
-                Act::Loaf => counts_last_la[2] += 1,
-                _ => panic!("Unexpected act returned when last was LookAround: {:?}", result),
-            }
-        }
-        let total_la = 1000.0;
-        let expected_share = 1.0 / 3.0;
-        for i in 0..3 {
-            let share = counts_last_la[i] as f32 / total_la;
-            assert!(
-                (share - expected_share).abs() < 0.02,
-                "Act {} (index {}) share {:.4} not within 0.02 of expected {:.4}",
-                i, i, share, expected_share
-            );
-        }
-
-        // Test 4: r = 1.0 and r = -0.5 don't panic and return a valid act that isn't `last`.
-        for &last_opt in &[None, Some(Act::LookAround), Some(Act::Stretch), Some(Act::Groom), Some(Act::Loaf)] {
-            let result1 = pick_act(last_opt, 1.0);
-            if let Some(last) = last_opt {
-                assert_ne!(result1, last, "pick_act returned last act for last={:?}, r=1.0", last);
-            }
-
-            let result2 = pick_act(last_opt, -0.5);
-            if let Some(last) = last_opt {
-                assert_ne!(result2, last, "pick_act returned last act for last={:?}, r=-0.5", last);
-            }
+        // After a look around, the other four share it out by weight.
+        for (act, w) in all.iter().skip(1) {
+            assert!((share(Some(Act::LookAround), *act) - w / 0.72).abs() < 0.02, "{act:?}");
         }
     }
 
@@ -5107,6 +5074,78 @@ mod tests {
     }
 
     #[test]
+    fn with_its_menu_open_it_stays_and_animations_off_lands_a_jump() {
+        crate::widgets::overhang::test_perch(PERCH_FLOOR_INPUTS, Rectangle { x: 792.0, y: 86.0, width: 300.0, height: 540.0 });
+        crate::widgets::overhang::test_perch(PERCH_FLOOR_SIDE, Rectangle { x: 820.0, y: 640.0, width: 300.0, height: 100.0 });
+        let t0 = Instant::now();
+        let fresh = || {
+            let mut st = crate::app::new(true, None, None);
+            st.ui_sounds = false;
+            st.animations = true;
+            st.connected = true;
+            st.cat.perch = Some(PERCH_FLOOR_INPUTS);
+            st.cat.x = 0.4;
+            st.cat.next_walk = Some(t0);
+            st.cat.next_act = Some(t0 + Duration::from_secs(600));
+            st
+        };
+        // The control: with no menu its walk, due, does start.
+        let mut free = fresh();
+        let mut started = false;
+        // (Its first look at these spots counts as a new page and resets
+        // its walk timer, 8 to 20 s: 35 s covers it.)
+        for i in 1..=140u64 {
+            tick(&mut free, t0 + Duration::from_millis(250 * i));
+            started |= free.cat.leap.is_some() || free.cat.walk.is_some();
+        }
+        assert!(started, "control: nothing started; next_walk {:?} mood {:?} held {:?}", free.cat.next_walk.map(|w| w.saturating_duration_since(t0)), mood(&free, t0), held_mood(&free, t0));
+        let mut st = fresh();
+        st.cat.menu = Some(Rectangle { x: 900.0, y: 300.0, width: 60.0, height: 80.0 });
+        // Its walk is due, many times over: nothing starts while the menu
+        // is open, and no rub either.
+        for i in 1..=140u64 {
+            tick(&mut st, t0 + Duration::from_millis(250 * i));
+        }
+        assert!(st.cat.leap.is_none() && st.cat.walk.is_none(), "it stayed with its menu open");
+        plan_rub_to(&mut st, t0, Some(0.0));
+        assert!(st.cat.walk.is_none(), "no walk over to rub with its menu open");
+        // Pointing at a strip that scrolls away: the point goes.
+        crate::widgets::overhang::test_spot(3, Rectangle { x: 400.0, y: 86.0, width: 104.0, height: 520.0 });
+        st.cat.point = Some((Point::new(452.0, 98.0), t0 + Duration::from_secs(10)));
+        tick(&mut st, t0 + Duration::from_secs_f32(10.1));
+        assert!(st.cat.point.is_some(), "the strip is there: it points");
+        crate::widgets::overhang::test_spot(3, Rectangle { x: -900.0, y: -900.0, width: 1.0, height: 1.0 });
+        tick(&mut st, t0 + Duration::from_secs_f32(10.2));
+        assert!(st.cat.point.is_none(), "scrolled away: the point goes");
+        // A jump under way when Animations go off: it's there at once.
+        st.cat.menu = None;
+        st.cat.leap = Some(Leap { from: Point::new(900.0, 600.0), to: Point::new(950.0, 720.0), perch: PERCH_FLOOR_SIDE, x: 0.6, start: t0 + Duration::from_secs(20), fly: 0.6 });
+        st.animations = false;
+        tick(&mut st, t0 + Duration::from_secs_f32(20.1));
+        assert!(st.cat.leap.is_none() && st.cat.perch == Some(PERCH_FLOOR_SIDE));
+        crate::widgets::overhang::test_perch(PERCH_FLOOR_SIDE, Rectangle { x: -900.0, y: -900.0, width: 1.0, height: 1.0 });
+    }
+
+    #[test]
+    fn in_the_air_it_tilts_with_the_arc() {
+        let t0 = Instant::now();
+        let flat = Leap { from: Point::new(100.0, 500.0), to: Point::new(400.0, 500.0), perch: PERCH_FLOOR_SIDE, x: 0.5, start: t0, fly: 0.6 };
+        // On the ground: level. Going up: nose up; coming down: nose down;
+        // the top of the arc: level.
+        assert_eq!(flat.pitch(0.05, 1.0), 0.0);
+        assert!(flat.pitch(CROUCH + 0.1, 1.0) > 0.1);
+        assert!(flat.pitch(CROUCH + 0.5, 1.0) < -0.1);
+        assert!(flat.pitch(CROUCH + 0.3, 1.0).abs() < 0.02);
+        assert_eq!(flat.pitch(flat.secs(), 1.0), 0.0);
+        // A jump down: nose down most of the way, never past the cap.
+        let down = Leap { to: Point::new(150.0, 900.0), ..flat };
+        assert!(down.pitch(CROUCH + 0.35, 1.0) < -0.2);
+        for i in 0..40 {
+            assert!(down.pitch(i as f32 * 0.03, 1.0).abs() <= 0.45);
+        }
+    }
+
+    #[test]
     fn the_control_socket_can_drive_and_read_it() {
         // `audra_cat` / `audra_cat_state` (the owner, 2026-11-30: "a mcp
         // layer added to test the cat different interactions").
@@ -5135,54 +5174,6 @@ mod tests {
         off.cat.perch = None;
         assert!(jump_now(&mut off).is_err());
         crate::widgets::overhang::test_perch(PERCH_FLOOR_SIDE, Rectangle { x: -900.0, y: -900.0, width: 1.0, height: 1.0 });
-    }
-
-    #[test]
-    fn it_goes_between_open_floors_through_doors() {
-        // Two open floors; the cat on one, off to the other.
-        crate::widgets::overhang::test_perch(PERCH_FLOOR_INPUTS, Rectangle { x: 800.0, y: 86.0, width: 400.0, height: 340.0 });
-        crate::widgets::overhang::test_perch(PERCH_FLOOR_OUTPUTS, Rectangle { x: 870.0, y: 520.0, width: 400.0, height: 350.0 });
-        let t0 = Instant::now();
-        let mut st = crate::app::new(true, None, None);
-        st.ui_sounds = false;
-        st.connected = true;
-        st.cat.perch = Some(PERCH_FLOOR_INPUTS);
-        st.cat.x = 0.2;
-        st.cat.leaving_for = Some(PERCH_FLOOR_OUTPUTS);
-        st.cat.walk = Some((0.2, 0.0, t0, Pace::Off));
-        let (mut opened, mut through, mut shut, mut came) = (false, false, false, false);
-        for i in 0..200u32 {
-            let now = t0 + Duration::from_millis(20 * i as u64);
-            st.last_activity = now;
-            tick(&mut st, now);
-            for d in doors_now(&st, now) {
-                assert!(is_floor(d.perch), "doors only on open floor");
-                assert!((0.0..=1.0).contains(&d.open) && (0.0..=1.0).contains(&d.alpha));
-                if d.perch == PERCH_FLOOR_INPUTS && st.cat.perch == Some(PERCH_FLOOR_INPUTS) && d.open > 0.9 {
-                    opened = true;
-                    assert_eq!(d.end, 0.0, "at the end it walks to");
-                }
-                if d.perch == PERCH_FLOOR_INPUTS && st.cat.perch == Some(PERCH_FLOOR_OUTPUTS) {
-                    through = true;
-                    if d.open < 0.05 {
-                        shut = true;
-                    }
-                }
-                if d.perch == PERCH_FLOOR_OUTPUTS && d.open > 0.5 {
-                    came = true;
-                }
-            }
-        }
-        assert!(opened, "the door opened before it went through");
-        assert!(through && shut, "it shut behind it");
-        assert!(came, "a door opened where it came out");
-        assert!(doors_now(&st, t0 + Duration::from_secs(10)).is_empty(), "and they're gone after");
-        // A trip from a heading has no door.
-        let mut h = crate::app::new(true, None, None);
-        h.cat.perch = Some(2);
-        h.cat.leaving_for = Some(3);
-        h.cat.gone = Some((t0, 0.0));
-        assert!(doors_now(&h, t0).is_empty());
     }
 
     #[test]
@@ -5288,7 +5279,7 @@ mod tests {
         assert!(!st.helper_cat && st.notice.as_ref().is_some_and(|(n, _)| n.contains("View page")));
         // A right-click on it publishes the menu; elsewhere it doesn't.
         let at = Point::new(300.0, 300.0);
-        let roamer = Roamer { spot: Spot::At(at), held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: false, glance: None, kind: CatKind::Boy, heart: None, doors: Vec::new(), menu_open: false, ring: None, pointing: None, claw_side: None };
+        let roamer = Roamer { spot: Spot::At(at), held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: false, glance: None, kind: CatKind::Boy, heart: None, menu_open: false, ring: None, pointing: None, claw_side: None, leap_ends: None, figure: None };
         let bounds = Rectangle { x: 0.0, y: 0.0, width: 1280.0, height: 725.0 };
         let right = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
         let go = |p: Point| canvas::Program::<Message>::update(&roamer, &mut Hold::default(), &right, bounds, mouse::Cursor::Available(p)).map(|a| a.into_inner());
@@ -5337,7 +5328,7 @@ mod tests {
         assert!(big_r.y + big_r.height <= 600.0 - EARS * s, "clear of the big cat's ears");
         // What catches it grows with it.
         let at = Point::new(300.0, 300.0);
-        let big = Roamer { spot: Spot::At(at), held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: s, follow: false, glance: None, kind: CatKind::Neither, heart: None, doors: Vec::new(), menu_open: false, ring: None, pointing: None, claw_side: None };
+        let big = Roamer { spot: Spot::At(at), held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: s, follow: false, glance: None, kind: CatKind::Neither, heart: None, menu_open: false, ring: None, pointing: None, claw_side: None, leap_ends: None, figure: None };
         let b = big.catch_box(at);
         assert!((b.height - 74.0 * s).abs() < 0.5 && (b.width - 44.0 * s).abs() < 0.5, "{b:?}");
     }
@@ -5348,7 +5339,7 @@ mod tests {
         let wide = Rectangle { x: 100.0, y: 400.0, width: 400.0, height: 18.0 };
         crate::widgets::overhang::test_perch(2, wide);
         crate::widgets::overhang::test_perch(3, Rectangle { x: 100.0, y: 600.0, width: 400.0, height: 18.0 });
-        let roamer = Roamer { spot: Spot::Perch { id: Some(2), x: 0.3, walk: None, edge: None }, held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: false, glance: None, kind: CatKind::Neither, heart: None, doors: Vec::new(), menu_open: false, ring: None, pointing: None, claw_side: None };
+        let roamer = Roamer { spot: Spot::Perch { id: Some(2), x: 0.3, walk: None, edge: None }, held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: false, glance: None, kind: CatKind::Neither, heart: None, menu_open: false, ring: None, pointing: None, claw_side: None, leap_ends: None, figure: None };
         let feet = roamer.spot.feet(1.0, 1.0).expect("on its heading").0;
         let bounds = Rectangle { x: 0.0, y: 0.0, width: 1280.0, height: 725.0 };
         let moved = canvas::Event::Mouse(mouse::Event::CursorMoved { position: Point::ORIGIN });
@@ -5367,7 +5358,7 @@ mod tests {
         let mut under = Hold::default();
         assert!(canvas::Program::<Message>::update(&roamer, &mut under, &moved, bounds, mouse::Cursor::Levitating(head)).is_none());
         // A dropped or pinned cat is never shooed.
-        let dropped = Roamer { spot: Spot::At(feet), bubble: None, doors: Vec::new(), ..roamer };
+        let dropped = Roamer { spot: Spot::At(feet), bubble: None, figure: None, ..roamer };
         let mut d = Hold::default();
         assert!(canvas::Program::<Message>::update(&dropped, &mut d, &moved, bounds, mouse::Cursor::Available(head)).is_none());
         assert!(!head_box(feet, 1.0).intersects(&Rectangle { y: feet.y - 33.0, height: 35.0, ..cat_box(feet, 1.0) }), "the head never takes a poke's place");
@@ -5477,7 +5468,7 @@ mod tests {
         // end onto the next control (the Rec key, a heading's fold press).
         let bounds = Rectangle { x: 0.0, y: 0.0, width: 1280.0, height: 725.0 };
         let press = canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        let going = Roamer { spot: half, held_at: None, pose: Pose::default(), pop: 0.75, bubble: None, scale: 1.0, follow: false, glance: None, kind: CatKind::Neither, heart: None, doors: Vec::new(), menu_open: false, ring: None, pointing: None, claw_side: None };
+        let going = Roamer { spot: half, held_at: None, pose: Pose::default(), pop: 0.75, bubble: None, scale: 1.0, follow: false, glance: None, kind: CatKind::Neither, heart: None, menu_open: false, ring: None, pointing: None, claw_side: None, leap_ends: None, figure: None };
         let on_it = mouse::Cursor::Available(Point::new(at.x, at.y - 10.0));
         assert!(canvas::Program::<Message>::update(&going, &mut Hold::default(), &press, bounds, on_it).is_none());
         assert_eq!(canvas::Program::<Message>::mouse_interaction(&going, &Hold::default(), bounds, on_it), mouse::Interaction::None);

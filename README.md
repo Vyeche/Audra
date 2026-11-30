@@ -18,7 +18,7 @@ Audra stands on two community projects by ismail-bahloul: the [`snd-usb-babyface
 
 - **Quick setup.** Three steps (your mic, its level, where you hear it) that tick off when they're right, then "What are you doing?": a podcast or call, a headphone mix, recording or streaming, each one press and one Undo.
 - **Safe by default.** A warning, with the one press that fixes it, when an open mic reaches the speakers. No level jumps up more than 6 dB at once, whether from a snapshot, Undo or a remote control. 48V and loopback switch on only with your own press, and the reverb stays out of the speakers.
-- **Learn as you go.** Plain names under the outputs (*your speakers*, *your headphones*), **What's this?** to see what the controls do as you point at them, a map of where each sound goes, nine "How do I…" guides that tick off as you do them, and a little cat with its speaker who walks and jumps about the window, points a paw at a control when it has a tip, rubs against the strips you use, and has moods of its own: drag it, click to pet it, or right-click for its menu (a tip, your badges, a nap; a boy, a girl or neither).
+- **Learn as you go.** Plain names under the outputs (*your speakers*, *your headphones*), **What's this?** to see what the controls do as you point at them, a map of where each sound goes, nine "How do I…" guides that tick off as you do them, and a little cat with its speaker who walks and jumps about the window, points a paw at a control when it has a tip, rubs against the strips you use, and has moods of its own: drag it, click to pet it, or right-click for its menu (a tip, your badges, a nap; a boy, a girl or neither). Or swap the cat for **a figure of your own**: draw a few pictures and Audra moves it about the same way ([how to make one](docs/figures/README.md)).
 - **A studio on the computer.** Reverb and Echo through the unit's FX send and return; Voice (presets such as Clear Calls, and noise removal) for what your call apps hear; Room EQ to tune your speakers to your room (eight bands, a delay and a level per speaker, boosts held to +6 dB); one-press recording to WAV.
 - **Feels like hardware.** Turned knobs, metal fader caps, LED meters and ten colour themes, with small sounds and celebrations for real firsts (each can be switched off).
 
@@ -338,7 +338,13 @@ Development ran through a local harness with [Guard](https://hol.org/guard) in t
 
 ## Contributing
 
-Reports from people with a Babyface Pro FS are the most useful thing right now. To send a change, run the gauntlet first (`bash tools/checks/totalMix-gauntlet.sh`): [CONTRIBUTING.md](CONTRIBUTING.md) says what it checks, and [AGENTS.md](AGENTS.md) has the rules for AI helpers.
+**You don't need a Babyface to help.** Audra runs a simulated unit, so you can build, test and change everything on any Linux machine:
+
+```sh
+AUDRA_MOCK_DEMO=1 cargo run --release -p audra -- --mock
+```
+
+Pick an issue labelled [good first issue](https://github.com/Vyeche/Audra/labels/good%20first%20issue) or [help wanted](https://github.com/Vyeche/Audra/labels/help%20wanted), or say hello in [Discussions](https://github.com/Vyeche/Audra/discussions). [docs/architecture.md](docs/architecture.md) shows where things live. Reports from people with a Babyface Pro FS are just as welcome: they're how Audra learns about other units and setups. To send a change, run the gauntlet first (`bash tools/checks/totalMix-gauntlet.sh`): [CONTRIBUTING.md](CONTRIBUTING.md) says what it checks, and [AGENTS.md](AGENTS.md) has the rules for AI helpers.
 
 ## Support
 

@@ -1,0 +1,39 @@
+{
+  "name": "Bolt",
+  "author": "Audra",
+  "license": "CC0-1.0",
+  "height": 120,
+  "feet": [
+    80,
+    194
+  ],
+  "faces": "right",
+  "poses": {
+    "sit": [
+      "sit-1.png",
+      "sit-2.png"
+    ],
+    "walk": [
+      "walk-1.png",
+      "walk-2.png",
+      "walk-3.png",
+      "walk-4.png"
+    ],
+    "jump": [
+      "jump.png"
+    ],
+    "pet": [
+      "happy.png"
+    ],
+    "sleep": [
+      "sleep.png"
+    ],
+    "point": [
+      "point.png"
+    ],
+    "talk": [
+      "talk-1.png",
+      "talk-2.png"
+    ]
+  }
+}

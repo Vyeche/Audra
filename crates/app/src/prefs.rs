@@ -81,6 +81,10 @@ pub struct Prefs {
     /// Which cat: "boy", "girl" or "neither" (`helper::CatKind`).
     #[serde(default)]
     pub cat_kind: Option<String>,
+    /// A figure of the user's own instead of the cat: its folder's name in
+    /// `figures/` (`figure.rs`); none, the cat.
+    #[serde(default)]
+    pub helper_figure: Option<String>,
     /// Milestones' cards and notes switched off on their own (the owner,
     /// 2026-11-14: "Silence milestones can be a seperate option"); before,
     /// Tips off took them too.
@@ -511,6 +515,7 @@ mod tests {
             tips_off: true,
             helper_cat_off: true,
             cat_kind: None,
+            helper_figure: None,
             milestones_off: true,
             small_wins_off: true,
             plain_names_off: true,

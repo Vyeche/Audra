@@ -1,0 +1,536 @@
+//! People's own helper figures (`docs/custom-figures.md`; the owner,
+//! 2026-11-30: "another thing folks can do is add their own figure that
+//! moves around in Audra").
+//!
+//! A figure is a folder in `~/.config/audra/figures/<name>/` with PNG
+//! pictures and a `figure.json` naming them by pose. The helper's
+//! behaviour (where it sits, walking, jumping, petting, napping, pointing
+//! at tips, talking) stays the cat's (`helper.rs`); a figure only supplies
+//! the pictures, so anyone who can draw can make one, with no code. The
+//! pictures are decoded once, when the figure is loaded.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use iced::widget::image::Handle;
+
+/// The poses a figure can have; only `Sit` is needed, a missing one
+/// shows `Sit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pose {
+    Sit,
+    Walk,
+    Jump,
+    Pet,
+    Sleep,
+    Point,
+    Talk,
+}
+
+impl Pose {
+    pub const ALL: [Pose; 7] = [Pose::Sit, Pose::Walk, Pose::Jump, Pose::Pet, Pose::Sleep, Pose::Point, Pose::Talk];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Pose::Sit => "sit",
+            Pose::Walk => "walk",
+            Pose::Jump => "jump",
+            Pose::Pet => "pet",
+            Pose::Sleep => "sleep",
+            Pose::Point => "point",
+            Pose::Talk => "talk",
+        }
+    }
+}
+
+/// One decoded picture.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub handle: Handle,
+    /// The same picture mirrored, facing the other way (made once at load:
+    /// a canvas mirrored by a negative scale turns pictures upside down).
+    pub flipped: Handle,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A loaded figure.
+#[derive(Clone, Debug)]
+pub struct Figure {
+    pub name: String,
+    pub author: String,
+    pub license: String,
+    /// How tall it's drawn, in the helper's units (about 120 is the cat's
+    /// height, speaker and all).
+    pub height: f32,
+    /// The point in its pictures (their pixels) that stands on the floor.
+    pub feet: (f32, f32),
+    /// Its pictures face right (else left); it's mirrored to face the
+    /// other way.
+    pub faces_right: bool,
+    poses: HashMap<Pose, Vec<Picture>>,
+}
+
+/// Limits: a figure is a handful of pictures, never code.
+pub const MAX_PICTURES: usize = 64;
+pub const MAX_SIDE: u32 = 512;
+/// All its pictures together, in pixels (kept in memory twice, as drawn
+/// and mirrored): 32 pictures of 512 x 512.
+pub const MAX_PIXELS: u64 = 8 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+impl Figure {
+    /// The pictures of `pose`, or of `Sit` when it has none.
+    pub fn frames(&self, pose: Pose) -> &[Picture] {
+        self.poses.get(&pose).filter(|v| !v.is_empty()).or_else(|| self.poses.get(&Pose::Sit)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Which poses it has pictures of.
+    pub fn has(&self, pose: Pose) -> bool {
+        self.poses.get(&pose).is_some_and(|v| !v.is_empty())
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Manifest {
+    name: String,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    license: String,
+    #[serde(default)]
+    height: Option<f32>,
+    feet: [f32; 2],
+    #[serde(default)]
+    faces: Option<String>,
+    poses: HashMap<String, Vec<String>>,
+}
+
+/// Where figures live: `figures/` beside the settings file.
+pub fn dir() -> Option<PathBuf> {
+    // Never the owner's own folder from a test.
+    if cfg!(test) {
+        return None;
+    }
+    crate::prefs::path().and_then(|p| p.parent().map(|d| d.join("figures")))
+}
+
+/// Every figure folder found, by name, each with its figure's name or why
+/// it can't be used. Only checked (figure.json and each picture's header),
+/// never decoded: that's for the one shown (`load`).
+pub fn discover() -> Vec<(String, Result<String, String>)> {
+    let Some(root) = dir() else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(&root) else { return Vec::new() };
+    let mut found: Vec<(String, Result<String, String>)> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(|n| (n.to_string(), e.path())))
+        .take(200)
+        .map(|(id, path)| (id, check(&path)))
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+/// Adds the figure in `from` (a folder someone picked) to `dir()`.
+pub fn add(from: &Path) -> Result<String, String> {
+    add_to(from, &dir().ok_or("there's no settings folder to keep figures in")?)
+}
+
+/// Bolt the robot, the example figure (`docs/figures/example`), built in
+/// so anyone can try a figure with one press.
+const EXAMPLE: &[(&str, &[u8])] = &[
+    ("figure.json", include_bytes!("../../../docs/figures/example/figure.json")),
+    ("sit-1.png", include_bytes!("../../../docs/figures/example/sit-1.png")),
+    ("sit-2.png", include_bytes!("../../../docs/figures/example/sit-2.png")),
+    ("walk-1.png", include_bytes!("../../../docs/figures/example/walk-1.png")),
+    ("walk-2.png", include_bytes!("../../../docs/figures/example/walk-2.png")),
+    ("walk-3.png", include_bytes!("../../../docs/figures/example/walk-3.png")),
+    ("walk-4.png", include_bytes!("../../../docs/figures/example/walk-4.png")),
+    ("jump.png", include_bytes!("../../../docs/figures/example/jump.png")),
+    ("happy.png", include_bytes!("../../../docs/figures/example/happy.png")),
+    ("sleep.png", include_bytes!("../../../docs/figures/example/sleep.png")),
+    ("point.png", include_bytes!("../../../docs/figures/example/point.png")),
+    ("talk-1.png", include_bytes!("../../../docs/figures/example/talk-1.png")),
+    ("talk-2.png", include_bytes!("../../../docs/figures/example/talk-2.png")),
+];
+
+/// Puts Bolt in the figures folder (once: an existing copy is used) and
+/// says its folder's name.
+pub fn add_example() -> Result<String, String> {
+    add_example_to(&dir().ok_or("there's no settings folder to keep figures in")?)
+}
+
+fn add_example_to(root: &Path) -> Result<String, String> {
+    let json = std::str::from_utf8(EXAMPLE[0].1).map_err(|_| "the example is damaged")?;
+    if let Some(id) = same_figure(root, json) {
+        return Ok(id);
+    }
+    let id = free_name(root, "bolt")?;
+    let to = root.join(&id);
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&to)?;
+        for (name, bytes) in EXAMPLE {
+            std::fs::write(to.join(name), bytes)?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_dir_all(&to);
+        format!("couldn't write it: {e}")
+    })?;
+    Ok(id)
+}
+
+/// A folder in `root` whose figure.json is `json` exactly: the same figure
+/// added before (adding it again picks that one, not a second "Bolt").
+fn same_figure(root: &Path, json: &str) -> Option<String> {
+    std::fs::read_dir(root).ok()?.filter_map(Result::ok).find_map(|e| {
+        let same = read_capped(&e.path().join("figure.json"), MAX_JSON).ok().is_some_and(|b| b == json.as_bytes());
+        same.then(|| e.file_name().to_str().map(str::to_string)).flatten()
+    })
+}
+
+/// `base`, or `base-2`, `base-3`… if that's taken in `root`.
+fn free_name(root: &Path, base: &str) -> Result<String, String> {
+    (1..1000).map(|n| if n == 1 { base.to_string() } else { format!("{base}-{n}") }).find(|id| !root.join(id).exists()).ok_or_else(|| "too many figures of that name".to_string())
+}
+
+/// Copies the figure in `from` into its own folder in `root`: checked
+/// first, and only its figure.json and the pictures it names (nothing
+/// else in the folder comes along). Its folder's name, from the picked
+/// folder's (a new one beside a figure of the same name). A folder
+/// already in `root` is used where it is, and one added before is picked
+/// again rather than copied twice.
+fn add_to(from: &Path, root: &Path) -> Result<String, String> {
+    check(from)?;
+    if let (Ok(a), Ok(b)) = (from.parent().unwrap_or(from).canonicalize(), root.canonicalize()) {
+        if a == b {
+            return from.file_name().and_then(|n| n.to_str()).map(str::to_string).ok_or_else(|| "that folder's name isn't readable".to_string());
+        }
+    }
+    let json = String::from_utf8(read_capped(&from.join("figure.json"), MAX_JSON)?).map_err(|_| "figure.json isn't text".to_string())?;
+    if let Some(id) = same_figure(root, &json) {
+        return Ok(id);
+    }
+    let m: Manifest = serde_json::from_str(&json).map_err(|e| format!("figure.json isn't readable: {e}"))?;
+    let picked = from.file_name().and_then(|n| n.to_str()).unwrap_or(&m.name);
+    let mut base: String = picked.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect();
+    base = base.trim_matches('-').to_string();
+    if base.is_empty() {
+        base = "figure".into();
+    }
+    let id = free_name(root, &base)?;
+    let to = root.join(&id);
+    let mut files: Vec<&String> = m.poses.values().flatten().collect();
+    files.sort();
+    files.dedup();
+    let copy = || -> Result<(), String> {
+        std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+        std::fs::write(to.join("figure.json"), &json).map_err(|e| e.to_string())?;
+        for file in &files {
+            // Read as `check` read it (a regular file, within the limit),
+            // never a device or a pipe behind a link.
+            std::fs::write(to.join(file), read_capped(&from.join(file), MAX_BYTES)?).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    };
+    copy().map_err(|e| {
+        let _ = std::fs::remove_dir_all(&to);
+        format!("couldn't copy it: {e}")
+    })?;
+    Ok(id)
+}
+
+/// The most figure.json may be.
+const MAX_JSON: u64 = 64 * 1024;
+
+/// A file's bytes, at most `limit`: only a regular file (a link to one is
+/// fine), never a device or a pipe (a link to /dev/zero would read
+/// forever), and never more than `limit` even if it grows while read.
+fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let meta = std::fs::metadata(path).map_err(|e| format!("\"{name}\": {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("\"{name}\" isn't a file"));
+    }
+    if meta.len() > limit {
+        return Err(format!("\"{name}\" is too big"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(limit + 1).read_to_end(&mut bytes)).map_err(|e| format!("\"{name}\": {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("\"{name}\" is too big"));
+    }
+    Ok(bytes)
+}
+
+/// Whether the figure in `path` can be used: its name, or why not. Reads
+/// figure.json and each picture's header, decoding nothing.
+pub fn check(path: &Path) -> Result<String, String> {
+    read(path, false).map(|f| f.name)
+}
+
+/// The figure in folder `path`, its pictures decoded, or why it can't be
+/// used.
+pub fn load(path: &Path) -> Result<Figure, String> {
+    read(path, true)
+}
+
+fn read(path: &Path, decode_pictures: bool) -> Result<Figure, String> {
+    let json = read_capped(&path.join("figure.json"), MAX_JSON).map_err(|e| if e.contains("too big") { "figure.json is over 64 KB".to_string() } else { format!("no figure.json ({e})") })?;
+    let m: Manifest = serde_json::from_slice(&json).map_err(|e| format!("figure.json isn't readable: {e}"))?;
+    let name = m.name.trim();
+    if name.is_empty() {
+        return Err("figure.json needs a name".into());
+    }
+    // Short enough for the picker, the menu and the notices.
+    if name.chars().count() > MAX_NAME {
+        return Err(format!("its name is over {MAX_NAME} letters"));
+    }
+    if m.author.chars().count() > 80 || m.license.chars().count() > 80 {
+        return Err("author and license: at most 80 letters each".into());
+    }
+    for key in m.poses.keys() {
+        if !Pose::ALL.iter().any(|p| p.key() == key) {
+            return Err(format!("unknown pose \"{key}\" (the poses are sit, walk, jump, pet, sleep, point, talk)"));
+        }
+    }
+    if m.poses.get("sit").is_none_or(Vec::is_empty) {
+        return Err("figure.json needs at least one \"sit\" picture".into());
+    }
+    let count: usize = m.poses.values().map(Vec::len).sum();
+    if count > MAX_PICTURES {
+        return Err(format!("{count} pictures: at most {MAX_PICTURES}"));
+    }
+    // About the cat's size, so where it's caught and where its words hang
+    // (both the cat's) still fit it.
+    let height = m.height.unwrap_or(120.0);
+    if !(MIN_HEIGHT..=MAX_HEIGHT).contains(&height) {
+        return Err(format!("height {height}: between {MIN_HEIGHT} and {MAX_HEIGHT}, please (120 is the cat's)"));
+    }
+    let faces_right = match m.faces.as_deref().unwrap_or("right") {
+        "right" => true,
+        "left" => false,
+        other => return Err(format!("faces \"{other}\": \"right\" or \"left\"")),
+    };
+    let (fx, fy) = (m.feet[0], m.feet[1]);
+    let mut total = 0u64;
+    let mut pixels_total = 0u64;
+    let mut poses = HashMap::new();
+    for pose in Pose::ALL {
+        let Some(files) = m.poses.get(pose.key()) else { continue };
+        let mut pictures = Vec::new();
+        for file in files {
+            // A picture's own name only, never a path out of the folder.
+            if file.contains('/') || file.contains('\\') || file.starts_with('.') || !file.to_ascii_lowercase().ends_with(".png") {
+                return Err(format!("\"{file}\": a .png file's name in this folder, please"));
+            }
+            let bytes = read_capped(&path.join(file), MAX_BYTES)?;
+            total += bytes.len() as u64;
+            if total > MAX_BYTES {
+                return Err("the pictures are over 16 MB together".into());
+            }
+            let (width, h) = header(&bytes).map_err(|why| format!("\"{file}\" {why}"))?;
+            pixels_total += u64::from(width) * u64::from(h);
+            if pixels_total > MAX_PIXELS {
+                return Err("the pictures are too big together: at most 8 million pixels (say, 32 pictures of 512 x 512)".into());
+            }
+            // Not a sliver: drawn to its height, a very wide one would
+            // stretch across the window.
+            if width > 3 * h || h > 3 * width {
+                return Err(format!("\"{file}\" is {width} x {h}: at most three times as wide as tall, or as tall as wide"));
+            }
+            if !(0.0..=width as f32).contains(&fx) || !(0.0..=h as f32).contains(&fy) {
+                return Err(format!("feet [{fx}, {fy}] are outside \"{file}\" ({width} x {h})"));
+            }
+            if decode_pictures {
+                let (width, h, pixels) = decode(&bytes).map_err(|why| format!("\"{file}\" {why}"))?;
+                let flipped = mirror(width, &pixels);
+                pictures.push(Picture { handle: Handle::from_rgba(width, h, pixels), flipped: Handle::from_rgba(width, h, flipped), width, height: h });
+            }
+        }
+        poses.insert(pose, pictures);
+    }
+    Ok(Figure { name: name.to_string(), author: m.author.trim().to_string(), license: m.license.trim().to_string(), height, feet: (fx, fy), faces_right, poses })
+}
+
+/// A figure's name, at most this many letters.
+pub const MAX_NAME: usize = 24;
+/// Its height, in the cat's units (the cat is 120).
+pub const MIN_HEIGHT: f32 = 80.0;
+pub const MAX_HEIGHT: f32 = 160.0;
+
+/// A PNG's size from its header, checked against the limits, decoding
+/// nothing.
+fn header(bytes: &[u8]) -> Result<(u32, u32), String> {
+    let reader = png::Decoder::new(bytes).read_info().map_err(|_| "isn't a PNG Audra can read".to_string())?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+        return Err(format!("is {width} x {height}: at most {MAX_SIDE} on a side"));
+    }
+    Ok((width, height))
+}
+
+/// A PNG as 8-bit RGBA, whatever its own colour type.
+/// Its size is checked from its header first, so a small file claiming a
+/// huge picture never gets the memory for it.
+fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    const UNREADABLE: &str = "isn't a PNG Audra can read";
+    let mut decoder = png::Decoder::new(bytes);
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|_| UNREADABLE.to_string())?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+        return Err(format!("is {width} x {height}: at most {MAX_SIDE} on a side"));
+    }
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).map_err(|_| UNREADABLE.to_string())?;
+    buf.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return Err(UNREADABLE.to_string()),
+    };
+    Ok((info.width, info.height, rgba))
+}
+
+/// RGBA rows mirrored left to right.
+fn mirror(width: u32, rgba: &[u8]) -> Vec<u8> {
+    let row = width as usize * 4;
+    rgba.chunks_exact(row).flat_map(|r| r.chunks_exact(4).rev().flatten().copied()).collect()
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A small RGBA PNG of `w` x `h`, for tests.
+    pub fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(&vec![200u8; (w * h * 4) as usize]).unwrap();
+        }
+        out
+    }
+
+    /// The example people copy (`docs/figures/example`, drawn by
+    /// `tools/checks/totalMix-example-figure.py`) always loads, with every
+    /// pose.
+    #[test]
+    fn the_example_figure_loads() {
+        let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/figures/example");
+        let f = load(&d).expect("the example loads");
+        assert_eq!(f.name, "Bolt");
+        assert!(Pose::ALL.iter().all(|&p| f.has(p)), "every pose drawn");
+    }
+
+    /// Adding copies only the figure's own files into a folder of its own,
+    /// never over another of the same name, and a broken one isn't added.
+    #[test]
+    fn adding_a_figure_copies_just_its_files() {
+        let root = folder("added");
+        let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/figures/example");
+        let from = folder("My Robot!");
+        for e in std::fs::read_dir(&example).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), from.join(e.file_name())).unwrap();
+        }
+        std::fs::write(from.join("notes.txt"), "not a picture").unwrap();
+        assert_eq!(add_to(&from, &root).as_deref(), Ok("my-robot"));
+        assert!(load(&root.join("my-robot")).is_ok());
+        assert!(!root.join("my-robot/notes.txt").exists(), "only what figure.json names");
+        assert_eq!(add_to(&from, &root).as_deref(), Ok("my-robot"), "the same figure again: the one added before, not a second");
+        // Changed, it's another figure: beside the first.
+        let json = std::fs::read_to_string(from.join("figure.json")).unwrap().replace("\"Bolt\"", "\"Bolt 2\"");
+        std::fs::write(from.join("figure.json"), json).unwrap();
+        assert_eq!(add_to(&from, &root).as_deref(), Ok("my-robot-2"));
+        // Picked from inside the figures folder: used where it is.
+        assert_eq!(add_to(&root.join("my-robot"), &root).as_deref(), Ok("my-robot"));
+        let bad = folder("broken");
+        std::fs::write(bad.join("figure.json"), "{}").unwrap();
+        assert!(add_to(&bad, &root).is_err());
+        assert!(!root.join("broken").exists());
+    }
+
+    /// "Try Bolt": the built-in example is written once and loads.
+    #[test]
+    fn the_built_in_example_is_added_once() {
+        let root = folder("example-root");
+        assert_eq!(add_example_to(&root).as_deref(), Ok("bolt"));
+        assert_eq!(load(&root.join("bolt")).map(|f| f.name).as_deref(), Ok("Bolt"));
+        assert_eq!(add_example_to(&root).as_deref(), Ok("bolt"), "again: the same one");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn mirroring_flips_each_row() {
+        // Two pixels a row: red then blue, mirrored blue then red.
+        let rgba = [255, 0, 0, 255, 0, 0, 255, 255, 1, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(mirror(2, &rgba), vec![0, 0, 255, 255, 255, 0, 0, 255, 5, 6, 7, 8, 1, 2, 3, 4]);
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-figures").join(name);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_figure_loads_and_missing_poses_show_sit() {
+        let d = folder("robo");
+        std::fs::write(d.join("sit.png"), png_bytes(64, 80)).unwrap();
+        std::fs::write(d.join("walk-1.png"), png_bytes(64, 80)).unwrap();
+        std::fs::write(d.join("walk-2.png"), png_bytes(64, 80)).unwrap();
+        std::fs::write(d.join("figure.json"), r#"{"name":"Robo","feet":[32,78],"poses":{"sit":["sit.png"],"walk":["walk-1.png","walk-2.png"]}}"#).unwrap();
+        let f = load(&d).expect("loads");
+        assert_eq!((f.name.as_str(), f.height, f.faces_right), ("Robo", 120.0, true));
+        assert_eq!(f.frames(Pose::Walk).len(), 2);
+        assert!(f.has(Pose::Walk) && !f.has(Pose::Jump));
+        assert_eq!(f.frames(Pose::Jump).len(), 1, "no jump pictures: it shows sit");
+        assert_eq!(check(&d).as_deref(), Ok("Robo"), "checking it gives its name");
+    }
+
+    #[test]
+    fn a_figure_that_breaks_the_rules_says_why() {
+        let d = folder("bad");
+        std::fs::write(d.join("sit.png"), png_bytes(8, 8)).unwrap();
+        let try_json = |json: &str| {
+            std::fs::write(d.join("figure.json"), json).unwrap();
+            load(&d).err().unwrap_or_default()
+        };
+        assert!(try_json(r#"{"name":"X","feet":[1,1],"poses":{"walk":["sit.png"]}}"#).contains("sit"));
+        assert!(try_json(r#"{"name":"X","feet":[1,1],"poses":{"sit":["../secret.png"]}}"#).contains("this folder"));
+        assert!(try_json(r#"{"name":"X","feet":[1,1],"poses":{"sit":["sit.png"],"dance":["sit.png"]}}"#).contains("unknown pose"));
+        assert!(try_json(r#"{"name":"X","feet":[1,1],"height":1000,"poses":{"sit":["sit.png"]}}"#).contains("height"));
+        assert!(try_json(r#"{"name":"X","feet":[1,1],"poses":{"sit":["missing.png"]}}"#).contains("missing.png"));
+        std::fs::write(d.join("big.png"), png_bytes(600, 4)).unwrap();
+        assert!(try_json(r#"{"name":"X","feet":[1,1],"poses":{"sit":["big.png"]}}"#).contains("512"));
+        // Too many pixels together, each picture within the side limit.
+        std::fs::write(d.join("full.png"), png_bytes(512, 512)).unwrap();
+        let many = vec!["\"full.png\""; 33].join(",");
+        assert!(try_json(&format!(r#"{{"name":"X","feet":[1,1],"poses":{{"sit":[{many}]}}}}"#)).contains("too big together"));
+        assert!(try_json(r#"{"name":"X","feet":[9,1],"poses":{"sit":["sit.png"]}}"#).contains("outside"));
+        assert!(try_json(r#"{"name":"A name far too long for the picker","feet":[1,1],"poses":{"sit":["sit.png"]}}"#).contains("letters"));
+        std::fs::write(d.join("thin.png"), png_bytes(40, 4)).unwrap();
+        assert!(try_json(r#"{"name":"X","feet":[1,1],"poses":{"sit":["thin.png"]}}"#).contains("three times"));
+        // A link to a device is never read (it would read forever).
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(d.join("zero.png"));
+            std::os::unix::fs::symlink("/dev/zero", d.join("zero.png")).unwrap();
+            assert!(try_json(r#"{"name":"X","feet":[1,1],"poses":{"sit":["zero.png"]}}"#).contains("isn't a file"));
+        }
+        std::fs::write(d.join("notpng.png"), b"hello").unwrap();
+        assert!(try_json(r#"{"name":"X","feet":[1,1],"poses":{"sit":["notpng.png"]}}"#).contains("isn't a PNG"));
+        assert!(try_json("not json").contains("readable"));
+    }
+}
