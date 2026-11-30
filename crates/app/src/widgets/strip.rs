@@ -1558,11 +1558,11 @@ pub fn strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         }
     };
 
-    if show_full {
-        full_strip(p, w)
-    } else {
-        collapsed_strip(p, w)
-    }
+    // Written down where it's drawn, for the helper cat to glance at
+    // when it changes (`helper::spot_key`).
+    let key = crate::helper::spot_key(p.cid);
+    let card = if show_full { full_strip(p, w) } else { collapsed_strip(p, w) };
+    super::overhang::spot(card, key)
 }
 
 /// The output index behind `cid`, when this strip should show the loopback

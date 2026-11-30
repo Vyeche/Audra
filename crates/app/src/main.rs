@@ -189,6 +189,8 @@ enum OpenPanel {
     RoomEq,
     /// The helper cat beside a tip (`helper.rs`).
     Helper,
+    /// Main's Settings panel, its Room EQ door in focus (the 0.1.4 video).
+    MainSettings,
     /// The helper cat alone in its band: the friendly cards out of the way
     /// (Tips off), its place and clock from `AUDRA_CAT`.
     CatBand,
@@ -365,6 +367,7 @@ fn parse_open(args: &[String]) -> Option<OpenPanel> {
         Some("workspaces") => Some(OpenPanel::Workspaces),
         Some("room-eq") => Some(OpenPanel::RoomEq),
         Some("helper") => Some(OpenPanel::Helper),
+        Some("main-settings") => Some(OpenPanel::MainSettings),
         Some("cat-band") => Some(OpenPanel::CatBand),
         Some("workspaces-before") => Some(OpenPanel::WorkspacesBefore),
         Some("eq") => Some(OpenPanel::Eq),
@@ -525,6 +528,12 @@ fn open_panel(state: &mut app::TuxMix, panel: OpenPanel) {
         // The made-up bands only in the simulation, never into the unit's
         // settings (the review: `--open room-eq` on the unit saved them).
         OpenPanel::RoomEq if !state.device.is_mock() => state.show_room_eq = true,
+        OpenPanel::MainSettings => {
+            let main = tuxmix_core::ChannelId::Output(0);
+            state.flyout_open.insert((main, widgets::strip::FlyoutKind::Settings));
+            state.focused_strip = Some(main);
+            state.key_focus = Some(keyfocus::KeyFocus::Panel(keyfocus::PanelItem::RoomEq));
+        }
         OpenPanel::CatBand => {
             state.tips = false;
         }
@@ -1517,7 +1526,28 @@ fn main() -> iced::Result {
                 state.prefs_path = None;
                 let _ = (open, id);
                 match capture_offscreen(&mut state, &path, shot_size, shot_cursor) {
-                    Ok(()) => println!("Saved {}", path.display()),
+                    Ok(()) => {
+                        println!("Saved {}", path.display());
+                        // `AUDRA_PROBE="perches"`: where the helper cat may
+                        // stand in the frame just drawn.
+                        if std::env::var("AUDRA_PROBE").is_ok_and(|p| p.split(';').any(|g| g.trim() == "perches")) {
+                            for (id, r) in widgets::overhang::perches() {
+                                println!("perch {id}: x {:.0} y {:.0} w {:.0} h {:.0}", r.x, r.y, r.width, r.height);
+                            }
+                            // The ones it may use (room over them).
+                            println!("usable: {:?}", helper::usable_ids(helper::cat_scale(state.ui_scale), state.ui_scale));
+                            for r in widgets::overhang::scrolling_rows() {
+                                println!("scrolling row: x {:.0} y {:.0} w {:.0} h {:.0}", r.x, r.y, r.width, r.height);
+                            }
+                            // And the strips, where the cat glances when
+                            // one changes (`helper::spot_key`).
+                            let mut spots = widgets::overhang::spots();
+                            spots.sort_by_key(|(k, _)| *k);
+                            for (k, r) in spots {
+                                println!("strip {k}: x {:.0} y {:.0} w {:.0} h {:.0}", r.x, r.y, r.width, r.height);
+                            }
+                        }
+                    }
                     Err(err) => eprintln!("Could not save {}: {err}", path.display()),
                 }
                 return (state, iced::exit());
@@ -1644,6 +1674,15 @@ fn capture_offscreen(state: &mut app::TuxMix, path: &Path, size: Size, cursor: O
         let _ = app::update(state, app::Message::Tick);
         cache = iced_runtime::UserInterface::build(app::view(state, id), size, cache, &mut renderer).into_cache();
     }
+    // `AUDRA_CAT_TRIP`: the cat's trip between perches is worked out on
+    // the tick from the perches, which are marked as the window draws:
+    // drawn once first, then a tick (`helper::tick`).
+    if std::env::var_os("AUDRA_CAT_TRIP").is_some() {
+        let mut pre = iced_runtime::UserInterface::build(app::view(state, id), size, cache, &mut renderer);
+        pre.draw(&mut renderer, &iced_theme, &iced::advanced::renderer::Style { text_color: theme::text_primary() }, cursor);
+        cache = pre.into_cache();
+        let _ = app::update(state, app::Message::Tick);
+    }
     let mut ui = iced_runtime::UserInterface::build(app::view(state, id), size, cache, &mut renderer);
     // The redraw a window gets before it draws: widgets settle their state
     // on it (a button with no status yet draws as disabled).
@@ -1667,7 +1706,7 @@ fn capture_offscreen(state: &mut app::TuxMix, path: &Path, size: Size, cursor: O
         &mut iced::advanced::clipboard::Null,
         &mut messages,
     );
-    // `AUDRA_PROBE="wheel X Y; press X Y; hover X Y; snap F; row N F"`:
+    // `AUDRA_PROBE="wheel X Y; press X Y; hover X Y; snap F; row N F; perches"`:
     // send each gesture to the UI as laid out here and print the messages
     // it makes; with `AUDRA_PROBE_APPLY=1` they are applied too and the
     // window rebuilt, as a running window does (an opened list says so,
@@ -1679,6 +1718,11 @@ fn capture_offscreen(state: &mut app::TuxMix, path: &Path, size: Size, cursor: O
     if let Ok(probe) = std::env::var("AUDRA_PROBE") {
         for gesture in probe.split(';').map(str::trim).filter(|g| !g.is_empty()) {
             let words: Vec<&str> = gesture.split_whitespace().collect();
+            // `perches`: listed once the frame is drawn (they're marked as
+            // it draws), after `Saved`.
+            if words.first() == Some(&"perches") {
+                continue;
+            }
             if let (Some(&"snap"), Some(Ok(f))) = (words.first(), words.get(1).map(|w| w.parse::<f32>())) {
                 ui.operate(
                     &renderer,

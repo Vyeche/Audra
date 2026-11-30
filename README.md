@@ -1,5 +1,8 @@
 # Audra
 
+[![dependencies: Renovate](docs/badges/renovate.svg)](renovate.json)
+[![security scan: gitleaks · semgrep · trivy](docs/badges/security-scan.svg)](SECURITY.md#how-the-code-is-checked)
+
 **A friendly mixer for the RME Babyface Pro FS on Linux.** Audra walks you through setting up your mic and headphones, sets up a podcast, a call, a recording or a stream in one press, and looks after your ears and speakers while you learn: it never puts an open mic in the speakers by itself, levels glide instead of jumping, and 48V waits for your own press. Underneath is the full mixer the unit is known for, working the way the Windows mixer does (input, playback and output rows, a submix for every output, a Control Room and a routing matrix), in a look of its own. It runs with the unit in its regular USB mode (PC mode, `2a39:3fc0`).
 
 Audra stands on two community projects by ismail-bahloul: the [`snd-usb-babyface-pro`](https://github.com/ismail-bahloul/babyface-pro-linux) kernel driver and [TuxMix](https://github.com/ismail-bahloul/TuxMix). See [Audra and TuxMix](#audra-and-tuxmix).
@@ -10,13 +13,13 @@ Audra stands on two community projects by ismail-bahloul: the [`snd-usb-babyface
 
 *Quick setup, one press for a podcast, then the Mixer: levels glide and the meters move. Every picture here is Audra's simulated device with a small studio set up.*
 
-**▶ [Watch the one-minute tour on YouTube](https://youtu.be/nV6JZErw7Qc)**
+**▶ [Watch the one-minute tour on YouTube](https://youtu.be/nV6JZErw7Qc)** · **[Meet the helper cat (42 s)](https://youtu.be/yeYrYbX0C0A)**
 
 ## What Audra adds
 
 - **Quick setup.** Three steps (your mic, its level, where you hear it) that tick off when they're right, then "What are you doing?": a podcast or call, a headphone mix, recording or streaming, each one press and one Undo.
 - **Safe by default.** A warning, with the one press that fixes it, when an open mic reaches the speakers. No level jumps up more than 6 dB at once, whether from a snapshot, Undo or a remote control. 48V and loopback switch on only with your own press, and the reverb stays out of the speakers.
-- **Learn as you go.** Plain names under the outputs (*your speakers*, *your headphones*), **What's this?** to see what the controls do as you point at them, a map of where each sound goes, nine "How do I…" guides that tick off as you do them, and a little cat with its speaker who walks about the window: drag it, or poke it for a tip.
+- **Learn as you go.** Plain names under the outputs (*your speakers*, *your headphones*), **What's this?** to see what the controls do as you point at them, a map of where each sound goes, nine "How do I…" guides that tick off as you do them, and a little cat with its speaker who walks and jumps about the window, points a paw at a control when it has a tip, rubs against the strips you use, and has moods of its own: drag it, click to pet it, or right-click for its menu (a tip, your badges, a nap; a boy, a girl or neither).
 - **A studio on the computer.** Reverb and Echo through the unit's FX send and return; Voice (presets such as Clear Calls, and noise removal) for what your call apps hear; Room EQ to tune your speakers to your room (eight bands, a delay and a level per speaker, boosts held to +6 dB); one-press recording to WAV.
 - **Feels like hardware.** Turned knobs, metal fader caps, LED meters and ten colour themes, with small sounds and celebrations for real firsts (each can be switched off).
 
@@ -83,7 +86,7 @@ The window on top has been rebuilt as Audra's own: its look and words, Quick set
 
 ## Status
 
-Early and personal: version 0.1.3, tested on one machine (Pop!_OS 24.04, kernel 7.2.6, one Babyface Pro FS).
+Early and personal: version 0.1.5, tested on one machine (Pop!_OS 24.04, kernel 7.2.15, one Babyface Pro FS).
 
 **Works:**
 - Quick setup, Mixer and Matrix views (the first launch opens Quick setup); one row open at a time on short windows, or two rows side by side. Quick is a guided setup in three steps: your mic (its preset and 48V), its level (a meter with a "speak here" band and the gain), and where you hear it, each ticking off when it's right. An optional fourth step, "Make your voice sound good", opens your mic's D panel with the Clear Calls preset set ("Not now" puts it away for good). A mic listens on the Phones by default; an open mic (48V on or a high gain) sent to the speakers is a warning, not a tick, since it can howl; the Now Mixing card says the same in any view, in one line that opens to "Take it out" (that one send, undoable) or "It's meant to be there" (remembered; Audra settings → App warns again). Quick's choice of where to listen is its own and doesn't change the Mixer's mix.
@@ -318,7 +321,6 @@ python3 -P tools/checks/totalMix-voice-quality.py run      # or: run deess nr tu
 | [`PLAN.md`](PLAN.md) | Goal, decisions, architecture, phases, driver gaps |
 | [`DESIGN.md`](DESIGN.md) | The visual system: palette, type, layout, components |
 | [`PRODUCT.md`](PRODUCT.md) | Who Audra is for and how it should feel |
-| [`docs/ui-spec.md`](docs/ui-spec.md) | Every view and control to build, mapped to device calls |
 | [`docs/research.md`](docs/research.md) | The original survey of Linux support for this unit (2026-10-30) |
 | [`docs/hardware-snapshot.md`](docs/hardware-snapshot.md) | USB descriptors and the interface map |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release brings |

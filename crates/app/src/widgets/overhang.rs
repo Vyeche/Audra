@@ -109,7 +109,7 @@ fn cut_at(area: Rectangle, card: Option<Rectangle>, x0: f32, x1: f32) -> Rectang
 /// A card at the window's foot that floating panels keep clear of: they
 /// stop above it rather than covering it (`KEEP_CLEAR`).
 pub fn keep_clear<'a, Message: 'a>(card: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    Element::new(Host { content: card.into(), axes: Axes::Card, measure: None, across: false, perch: None })
+    Element::new(Host { content: card.into(), axes: Axes::Card, measure: None, across: false, perch: None, spot: None })
 }
 
 /// `content`, its height written into `into` at every layout: what it
@@ -119,7 +119,7 @@ pub fn measure<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     into: &'static std::thread::LocalKey<Cell<f32>>,
 ) -> Element<'a, Message> {
-    Element::new(Host { content: content.into(), axes: Axes::Plain, measure: Some(into), across: false, perch: None })
+    Element::new(Host { content: content.into(), axes: Axes::Plain, measure: Some(into), across: false, perch: None, spot: None })
 }
 
 /// `content`, its width written into `into` at every layout (the top bar's
@@ -128,7 +128,7 @@ pub fn measure_width<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     into: &'static std::thread::LocalKey<Cell<f32>>,
 ) -> Element<'a, Message> {
-    Element::new(Host { content: content.into(), axes: Axes::Plain, measure: Some(into), across: true, perch: None })
+    Element::new(Host { content: content.into(), axes: Axes::Plain, measure: Some(into), across: true, perch: None, spot: None })
 }
 
 /// A row of strips: its hints and its routing lists draw over a panel
@@ -139,18 +139,18 @@ pub fn measure_width<'a, Message: 'a>(
 /// showed only down to the panel's top). In a layer of its own, opened
 /// after the panel's, it lies over it.
 pub fn lift<'a, Message: 'a>(row: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    Element::new(Host { content: row.into(), axes: Axes::Lift, measure: None, across: false, perch: None })
+    Element::new(Host { content: row.into(), axes: Axes::Lift, measure: None, across: false, perch: None, spot: None })
 }
 
 /// The mixer's page: panels inside it draw only inside it.
 pub fn page<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    Element::new(Host { content: content.into(), axes: Axes::Both, measure: None, across: false, perch: None })
+    Element::new(Host { content: content.into(), axes: Axes::Both, measure: None, across: false, perch: None, spot: None })
 }
 
 /// A row of strips: panels inside it draw only between its left and right
 /// edges, and hang past it up and down.
 pub fn lane<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    Element::new(Host { content: content.into(), axes: Axes::Across, measure: None, across: false, perch: None })
+    Element::new(Host { content: content.into(), axes: Axes::Across, measure: None, across: false, perch: None, spot: None })
 }
 
 /// A panel `width` wide in its row's slot. `float`: hang past the row as
@@ -182,6 +182,9 @@ struct Host<'a, Message> {
     /// Its box on screen written down as the helper cat's perch `id`
     /// (`perch`).
     perch: Option<u8>,
+    /// Its box on screen written down under `key`, for the cat to glance
+    /// at (`spot`).
+    spot: Option<u32>,
 }
 
 thread_local! {
@@ -193,20 +196,137 @@ thread_local! {
     /// Where the helper cat may rest, as last drawn: an empty stretch's box
     /// on screen by perch id, and when it was drawn (`perch`, `perches`).
     static PERCHES: std::cell::RefCell<Vec<(u8, Rectangle, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// A row of strips on screen while it draws (`lane`): a strip inside
+    /// its sideways scroll is moved by that scroll from here.
+    static LANE: Cell<Option<Rectangle>> = const { Cell::new(None) };
+    /// Strips on screen, as last drawn, by key (`spot`, `spot_at`).
+    static SPOTS: std::cell::RefCell<Vec<(u32, Rectangle, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Rows of strips that scroll sideways, the part in sight, as drawn
+    /// (`scrolling_rows`): their scrollbar runs along their foot.
+    static SCROLLING: std::cell::RefCell<Vec<(Rectangle, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `content` (a strip), its box on screen written down under `key` at
+/// every draw, for the helper cat to glance at when it changes
+/// (`helper`): the part in sight.
+pub fn spot<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, key: u32) -> Element<'a, Message> {
+    Element::new(Host { content: content.into(), axes: Axes::Plain, measure: None, across: false, perch: None, spot: Some(key) })
+}
+
+/// Where the strip under `key` was drawn on screen in the newest frame.
+pub fn spot_at(key: u32) -> Option<Rectangle> {
+    spots().into_iter().find(|(k, _)| *k == key).map(|(_, r)| r)
+}
+
+/// The strips of the newest frame, by key: a folded row's strips aren't
+/// drawn again, so they drop out at once (Fable's review: they lingered
+/// 2 s and kept the cat off the heading that moved up).
+pub fn spots() -> Vec<(u32, Rectangle)> {
+    SPOTS.with(|s| newest_frame(&s.borrow(), std::time::Instant::now()))
+}
+
+/// The rows of strips scrolling sideways in the newest frame, the part
+/// in sight (the helper cat keeps its ears off their scrollbars).
+pub fn scrolling_rows() -> Vec<Rectangle> {
+    SCROLLING.with(|s| {
+        let rows: Vec<((), Rectangle, std::time::Instant)> = s.borrow().iter().map(|&(r, at)| ((), r, at)).collect();
+        newest_frame(&rows, std::time::Instant::now()).into_iter().map(|(_, r)| r).collect()
+    })
+}
+
+/// A box `b` drawn inside a row's sideways scroll, on screen: the
+/// scroll's `viewport` is its visible part in its content's coordinates,
+/// with its corner at the row's corner on screen (`lane`).
+fn in_lane(b: Rectangle, viewport: &Rectangle, lane: Rectangle) -> Rectangle {
+    Rectangle { x: b.x - viewport.x + lane.x, y: b.y - viewport.y + lane.y, ..b }
+}
+
+/// The part of box `at` in sight: inside its row's sideways scroll
+/// (`lane`) and the page (`page`), each on screen, when there's one. None
+/// when none of it shows.
+fn in_sight(at: Rectangle, lane: Option<Rectangle>, page: Option<Rectangle>) -> Option<Rectangle> {
+    [lane, page].into_iter().flatten().try_fold(at, |a, clip| a.intersection(&clip))
+}
+
+/// A box drawn inside the mixer's page, on screen: moved by the page's
+/// scroll, and whether it's in sight (`perch`).
+fn on_screen(mut at: Rectangle, viewport: &Rectangle) -> (Rectangle, bool) {
+    match PAGE.with(Cell::get) {
+        Some(page) => {
+            at.x -= viewport.x - page.x;
+            at.y -= viewport.y - page.y;
+            let visible = at.y >= page.y && at.y + at.height <= page.y + page.height;
+            (at, visible)
+        }
+        None => (at, true),
+    }
 }
 
 /// `content`, an empty stretch the helper cat may rest on (the gap in the
 /// top bar, a row heading's middle): its box on screen written down at
 /// every draw, under perch `id` (`helper`).
 pub fn perch<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, id: u8) -> Element<'a, Message> {
-    Element::new(Host { content: content.into(), axes: Axes::Plain, measure: None, across: false, perch: Some(id) })
+    Element::new(Host { content: content.into(), axes: Axes::Plain, measure: None, across: false, perch: Some(id), spot: None })
 }
 
-/// The perches drawn within the last two seconds (an empty stretch that
-/// went, a folded row's heading, drops out), by id.
+/// The perches of the newest frame, by id: every one in sight is written
+/// down again at each draw, so one missing from the newest frame went (a
+/// folded row, another page; it lingered 2 s, and the cat could pick the
+/// page it had left: the review). None older than two seconds.
 pub fn perches() -> Vec<(u8, Rectangle)> {
-    let now = std::time::Instant::now();
-    PERCHES.with(|p| p.borrow().iter().filter(|(_, _, at)| now.saturating_duration_since(*at).as_secs_f32() < 2.0).map(|&(id, r, _)| (id, r)).collect())
+    PERCHES.with(|p| newest_frame(&p.borrow(), std::time::Instant::now()))
+}
+
+/// Forgets every mark (perches, busy boxes, strips, sideways rows): the
+/// page changed, so the old page's marks mustn't count while the new one
+/// draws (Fable's review: the Mixer's strips stayed "in sight" for 2 s on
+/// pages that draw none).
+pub fn forget_marks() {
+    FORGOTTEN.with(|g| g.set(g.get().wrapping_add(1)));
+    PERCHES.with(|p| p.borrow_mut().clear());
+    SPOTS.with(|s| s.borrow_mut().clear());
+    SCROLLING.with(|s| s.borrow_mut().clear());
+}
+
+thread_local! {
+    /// How many times the marks were forgotten (a page change), so the cat
+    /// can tell its jump or its pointing belongs to a page that's gone.
+    static FORGOTTEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The page changes so far (`forget_marks`).
+pub fn page_changes() -> u32 {
+    FORGOTTEN.with(std::cell::Cell::get)
+}
+
+/// A strip written down as if drawn just now (tests of the cat's tips).
+#[cfg(test)]
+pub fn test_spot(key: u32, r: Rectangle) {
+    SPOTS.with(|p| {
+        let mut p = p.borrow_mut();
+        p.retain(|(k, _, _)| *k != key);
+        p.push((key, r, std::time::Instant::now()));
+    });
+}
+
+/// A perch written down as if drawn just now (tests of the cat).
+#[cfg(test)]
+pub fn test_perch(id: u8, r: Rectangle) {
+    PERCHES.with(|p| {
+        let mut p = p.borrow_mut();
+        p.retain(|(i, _, _)| *i != id);
+        p.push((id, r, std::time::Instant::now()));
+    });
+}
+
+/// Those drawn within 100 ms of the newest (one frame's draw), and within
+/// two seconds of `now`.
+fn newest_frame<K: Copy>(p: &[(K, Rectangle, std::time::Instant)], now: std::time::Instant) -> Vec<(K, Rectangle)> {
+    let Some(newest) = p.iter().map(|(_, _, at)| *at).max() else { return Vec::new() };
+    p.iter()
+        .filter(|(_, _, at)| newest.saturating_duration_since(*at).as_millis() < 100 && now.saturating_duration_since(*at).as_secs_f32() < 2.0)
+        .map(|&(id, r, _)| (id, r))
+        .collect()
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Host<'_, Message> {
@@ -278,19 +398,33 @@ impl<Message> Widget<Message, Theme, Renderer> for Host<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        if let Some(key) = self.spot {
+            let b = layout.bounds();
+            // In a row's sideways scroll: the viewport here is the scroll's
+            // visible part in its content's coordinates, its corner at the
+            // row's corner on screen. Else as a perch.
+            let lane = LANE.with(Cell::get);
+            let at = match lane {
+                Some(lane) => in_lane(b, viewport, lane),
+                None => on_screen(b, viewport).0,
+            };
+            // Only the part in sight: a strip half scrolled out of its row
+            // or the page is glanced at where it shows, and one out of
+            // sight isn't written down (the cat looks where it was).
+            let seen = in_sight(at, lane, PAGE.with(Cell::get));
+            SPOTS.with(|s| {
+                let mut s = s.borrow_mut();
+                s.retain(|(k, _, _)| *k != key);
+                if let Some(seen) = seen {
+                    s.push((key, seen, std::time::Instant::now()));
+                }
+            });
+        }
         if let Some(id) = self.perch {
-            let mut at = layout.bounds();
             // Inside the scrolling page: moved by its scroll (the viewport
             // here is the page's visible part in its own coordinates), and
             // none while scrolled out of sight.
-            let visible = match PAGE.with(Cell::get) {
-                Some(page) => {
-                    at.x -= viewport.x - page.x;
-                    at.y -= viewport.y - page.y;
-                    at.y >= page.y && at.y + at.height <= page.y + page.height
-                }
-                None => true,
-            };
+            let (at, visible) = on_screen(layout.bounds(), viewport);
             PERCHES.with(|p| {
                 let mut p = p.borrow_mut();
                 p.retain(|(i, _, _)| *i != id);
@@ -298,6 +432,24 @@ impl<Message> Widget<Message, Theme, Renderer> for Host<'_, Message> {
                     p.push((id, at, std::time::Instant::now()));
                 }
             });
+        }
+        if matches!(self.axes, Axes::Across) {
+            let (lane, _) = on_screen(layout.bounds(), viewport);
+            // Scrolling sideways (its content, the scroll's one child, is
+            // wider than it): written down with the part in sight.
+            let scrolls = layout.children().next().is_some_and(|c| c.bounds().width > layout.bounds().width + 0.5);
+            SCROLLING.with(|s| {
+                let mut s = s.borrow_mut();
+                let now = std::time::Instant::now();
+                s.retain(|(_, at)| now.saturating_duration_since(*at).as_secs_f32() < 2.0);
+                if let Some(seen) = scrolls.then(|| in_sight(lane, None, PAGE.with(Cell::get))).flatten() {
+                    s.push((seen, now));
+                }
+            });
+            let was = LANE.with(|l| l.replace(Some(lane)));
+            self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+            LANE.with(|l| l.set(was));
+            return;
         }
         if matches!(self.axes, Axes::Both) {
             PAGE.with(|p| p.set(Some(layout.bounds())));
@@ -851,6 +1003,46 @@ impl<Message> Widget<Message, Theme, Renderer> for SideBySide<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_strip_in_a_scrolled_row_is_found_where_it_shows() {
+        // A row at x 300 on screen (and in the page, unscrolled); a strip
+        // 148 px into its content (x 448 as laid out). Scrolled 48 px, the
+        // scroll's viewport starts at 348 and the strip shows at 400.
+        let lane = Rectangle { x: 300.0, y: 90.0, width: 500.0, height: 540.0 };
+        let strip = Rectangle { x: 448.0, y: 94.0, width: 104.0, height: 532.0 };
+        let scrolled = Rectangle { x: 348.0, y: 90.0, width: 500.0, height: 540.0 };
+        let at = in_lane(strip, &scrolled, lane);
+        assert_eq!((at.x, at.y, at.width), (400.0, 94.0, 104.0));
+        // Not scrolled: where it's laid out.
+        let at = in_lane(strip, &Rectangle { x: 300.0, ..scrolled }, lane);
+        assert_eq!(at.x, 448.0);
+        // The page scrolled 81 px: the strip's top is under the top bar
+        // (the page starts at 48), so only the part from 48 down shows.
+        let page = Rectangle { x: 0.0, y: 48.0, width: 980.0, height: 432.0 };
+        let up = Rectangle { y: 13.0, ..strip };
+        let seen = in_sight(up, Some(lane), Some(page)).expect("most of it shows");
+        assert_eq!((seen.y, seen.y + seen.height), (90.0, 480.0), "inside the row and the page");
+        let seen = in_sight(Rectangle { x: 760.0, ..up }, None, Some(page)).unwrap();
+        assert_eq!((seen.y, seen.height), (48.0, 432.0));
+        // Scrolled sideways half out of its row: the half in the row.
+        let seen = in_sight(Rectangle { x: 748.0, ..strip }, Some(lane), Some(page)).unwrap();
+        assert_eq!((seen.x, seen.width), (748.0, 52.0));
+        // Out of sight altogether: none.
+        assert!(in_sight(Rectangle { x: 900.0, ..strip }, Some(lane), Some(page)).is_none());
+    }
+
+    #[test]
+    fn perches_from_an_older_frame_drop_out() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let r = Rectangle { x: 0.0, y: 0.0, width: 200.0, height: 18.0 };
+        // The top bar drawn now; a heading of the page left, 600 ms ago.
+        let p = vec![(0u8, r, now), (2u8, r, now - Duration::from_millis(600)), (3u8, r, now - Duration::from_millis(5)), (4u8, r, now - Duration::from_millis(99))];
+        let ids: Vec<u8> = newest_frame(&p, now).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec![0, 3, 4], "the old page's heading is gone; one frame's draw stays");
+        assert!(newest_frame(&[(0u8, r, now - Duration::from_secs(3))], now).is_empty(), "nothing older than 2 s");
+    }
+
     use super::*;
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Rectangle {

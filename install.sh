@@ -26,6 +26,23 @@ else
     set -- "$@" "$OUT/snd-usb-babyface-pro-dkms_${DRIVER_VERSION}_all.deb"
 fi
 
+# apt reads a package as its own user, _apt, which can't see into a home
+# folder: from here it printed "Download is performed unsandboxed as root
+# ... couldn't be accessed by user '_apt'" (harmless, but it looked like an
+# error; the owner, 2026-11-29). So the packages go through a folder _apt
+# can read, removed afterwards.
+STAGE=$(mktemp -d /tmp/audra-install.XXXXXX)
+trap 'rm -rf "$STAGE"' EXIT
+chmod 755 "$STAGE"
+STAGED=""
+for deb in "$@"; do
+    cp "$deb" "$STAGE/"
+    chmod 644 "$STAGE/$(basename "$deb")"
+    STAGED="$STAGED $STAGE/$(basename "$deb")"
+done
+# shellcheck disable=SC2086
+set -- $STAGED
+
 echo
 echo "Installing: $*"
 sudo apt install --reinstall "$@"

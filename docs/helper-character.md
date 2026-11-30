@@ -25,7 +25,7 @@ Byte is drawn in code (cairo), with no image files.
 
 From four objects (knob, cassette, mic, meters: "none of them, I want it to be closer to a cat") and then three cats (Tux in headphones, Cable with a jack-plug tail, Speaker): **the grey tabby sitting on a little speaker**. Built in `crates/app/src/helper.rs`: beside every foot card (tips, milestones, hints) as its speech bubble; blinks, glances between you and the bubble, hops when a card comes, smiles wider for a milestone; the woofer pulses with Main's level; still with Animations off; its own switch, Audra settings → App → "A cat beside the tips".
 
-Next ideas (not built): idle and greeting lines (Lemonade's draft in target/helper/lines-draft.md, each line to be checked), dozing at night, "Would you like help?" bubbles with choices, a wobble when clicked, purring through the UI sounds.
+Next ideas then (not built at the time): idle and greeting lines (Lemonade's draft in target/helper/lines-draft.md, each line to be checked), sleeping sooner at night, "Would you like help?" bubbles with choices (built since as its right-click menu). (Built since: the wobble when poked, purring when picked up, the glance and the nod.)
 
 ## What fits Audra (first thoughts, before the pick)
 
@@ -38,3 +38,22 @@ Next ideas (not built): idle and greeting lines (Lemonade's draft in target/help
 - **Reacting to the mix:** it could react to wins the app already celebrates (first sound, a guide done), hum along when the meters move, and doze when nothing plays.
 - **Where it lives:** the corner where the tips sit now, peeking in from the edge, never crossing the strips.
 - **Sounds:** made with Audra's own UI sound engine, so they follow the UI sound switch and volume.
+
+## Moods (built 2026-11-28)
+
+The owner: "Improve the cat interaction with everything in the system". In `helper.rs` (`Mood`, `mood`, `with_mood`, `notice`, `now_words`): dozing after 3 minutes of nothing played or touched, on air (ears up, mouth shut, woofer lit red), worried while the unit is unplugged, a cheer when it's back, a flinch at an input's clip light. Body only; poked, it says what's going on (unplugged, recording, Dim, Talkback) once each before tips. Safety signs stay where they are; the cat only echoes them. Built 2026-11-28 too: it glances at a strip whose mute, solo or gain just changed, and nods when a snapshot is stored or loaded. Not built: sleeping sooner at night.
+
+## Its look and where it sits (2026-11-29)
+
+The owner: the white rim "looks a little bit too much like a sticker". Now a thin faint edge (light on a dark theme, a shade on a light one), a soft shadow under it and a lit top edge on its speaker (`Rim::Soft`, `halo`; `AUDRA_CAT_RIM` pins another for captures). It sits only where its ears stay clear of strips' keys, sideways scrollbars and the top bar's keys (`room_above`); with no such perch, on the top bar's gap if it fits (`pick_perches`), else it stays away.
+
+## How it is now (2026-11-30, after the owner's six rounds of feedback)
+
+This replaces "Its look and where it sits" above where they differ; the sections above are the history.
+
+- **Size and place:** twice its first size, the same on every page where there's room. It rests on empty spots only: the open floor at the end of a row of strips, right of the Control Room, beside the Matrix's grid, and the page's empty foot under its rows (`PERCH_FLOOR_*`). Between them it jumps (`Leap`: a crouch, an arc, a soft landing), and it's never see-through. The walkway along the window's foot (`PERCH_GROUND`) is no longer used (round 5), and doors are gone (round 6, the owner: "Cats dont really open doors"). When the page changes it's on the new page's empty spot at once. Where the big cat has no empty spot (Quick setup at 1264x745, a narrow Matrix, 150%) it's its first size, solid, on the top bar's gap (the owner's pick).
+- **Clicks:** a click pets it (a purr, happy eyes, a heart; five in a row and it's cross, with a sharp mew); a right-click opens its menu wherever it is: something to say, a tip, your badges, nap or wake, stay or wander, a boy (a collar and bell), a girl (a bow) or neither (also in Audra settings → App), hide. A tip about a strip's name or fader: it points a paw at the spot from where it sits (a ring spreads there), then it says it (round 6, the owner: "they might point to things to they want me to try"). When you use a strip in its row (mute, solo, the unit's gain wheel, or a fader or pan by hand: `strip_touched`), now and then (65%, at most every 15 s) it goes to that end of its spot and rubs against the panel there and purrs, or scratches its edge with both paws, leaving light claw marks (`fuss_near`, round 7). Pointing, its paw aims at the spot with a short dotted trail, its eyes on it, a ring pulsing there for the whole tip.
+- **Moods and reactions:** easy, resting (eyes half shut after a quiet minute), dozing (after three), on air, worried while unplugged, a cheer, a flinch at a clip light, a nod at a snapshot, a glance at a strip that changed, rubbing against the panel beside it with a purr when you unmute something (not a mic into the speakers), an "aww" when something mutes, a tilt at Undo or Redo, cross. It talks out loud while its words are new (soft "mrrp" syllables on its mouth's openings).
+- **Movement:** it breathes, an ear twitches now and then, its tail stands up beside its speaker and swishes; it walks three-quarter on, its face forward, on jointed legs one foot at a time, feet planted; it jumps between spots; now and then it stretches (a bow and a yawn, always on waking), grooms (licks a paw and wipes it over its ear), looks around or lies down for a while. With Animations off it sits still.
+
+Ideas not built: sleeping sooner at night, greeting lines, a keyboard way to reach it.

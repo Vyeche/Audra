@@ -83,14 +83,19 @@ pub enum Sound {
     /// closes and up as it opens, under the view's pop (it tapped both
     /// ways; 2026-11-15).
     Fold(bool),
-    /// The helper cat poked: a short, soft "mew" rising then falling, a
-    /// voice of a few harmonics through a vowel that opens and closes.
+    /// The helper cat cross (petted too often): a short, soft "mew" rising
+    /// then falling, a voice of a few harmonics through a vowel that opens
+    /// and closes.
     Meow,
     /// The helper cat picked up: a low, soft purr, pulsing about 25 times
     /// a second.
     Purr,
     /// The helper cat popping up somewhere: a tiny chirp gliding up.
     Chirp,
+    /// The helper cat talking: one soft "mrrp" syllable, a little higher
+    /// or lower by its number in the sentence (the owner, 2026-11-29: "When
+    /// it talks it makes no sounds").
+    Babble(u8),
 }
 
 /// The sounds the Look page's "Hear them" row plays, with their names.
@@ -211,6 +216,7 @@ impl Sound {
             Sound::Meow => meow(),
             Sound::Purr => purr(),
             Sound::Chirp => chirp(),
+            Sound::Babble(n) => babble(n),
             Sound::Rise(step) => {
                 let three = overlay(
                     overlay(bell(pentatonic(step)), bell(pentatonic(step + 1)), 0.075),
@@ -286,6 +292,22 @@ fn purr() -> Vec<f32> {
 /// A tiny chirp: 900 Hz gliding up to 1500, 0.13 s.
 fn chirp() -> Vec<f32> {
     voice(0.13, 0.13, |u| 900.0 + 600.0 * u, |u| 1600.0 + 400.0 * u, |u| (u / 0.1).min(1.0) * ((1.0 - u) / 0.4).min(1.0))
+}
+
+/// One talking syllable: a short "mrrp", its pitch from a little tune of
+/// five (so a sentence rises and falls, never the same twice running),
+/// gliding up a touch then down, the vowel opening; 0.11 s, as soft as
+/// the chirp.
+fn babble(n: u8) -> Vec<f32> {
+    const TUNE: [f32; 5] = [660.0, 740.0, 620.0, 800.0, 700.0];
+    let f0 = TUNE[n as usize % TUNE.len()];
+    voice(
+        0.11,
+        0.085,
+        move |u| f0 * (1.0 + 0.06 * (std::f32::consts::PI * u).sin() - 0.05 * u),
+        |u| 700.0 + 800.0 * (std::f32::consts::PI * u).sin(),
+        |u| (u / 0.18).min(1.0) * ((1.0 - u) / 0.45).min(1.0),
+    )
 }
 
 /// `second` laid over `first`, `gap` seconds in.
@@ -868,7 +890,7 @@ pub fn play(sound: Sound, volume_db: f32) {
     if UNAVAILABLE.load(Ordering::Relaxed) || QUIET.load(Ordering::Relaxed) {
         return;
     }
-    if ON_AIR.load(Ordering::Relaxed) && matches!(sound, Sound::Chime(_) | Sound::Rise(_) | Sound::Clip | Sound::Meow | Sound::Purr | Sound::Chirp) {
+    if ON_AIR.load(Ordering::Relaxed) && matches!(sound, Sound::Chime(_) | Sound::Rise(_) | Sound::Clip | Sound::Meow | Sound::Purr | Sound::Chirp | Sound::Babble(_)) {
         return;
     }
     let now = SystemTime::now()
@@ -891,8 +913,12 @@ pub fn play(sound: Sound, volume_db: f32) {
     let samples = sound.samples();
     let ring = WIN_AFTER_MS.max(LAST_LEN_MS.load(Ordering::Relaxed));
     let wait = if win { (last + ring).saturating_sub(now) } else { 0 };
-    LAST_MS.store(now + wait, Ordering::Relaxed);
-    LAST_LEN_MS.store(if win { 0 } else { (samples.len() as f32 / RATE * 1000.0) as u64 }, Ordering::Relaxed);
+    // The cat's talking syllables don't count: a key's click right after
+    // one still plays, and a win doesn't wait behind it (Fable's review).
+    if !matches!(sound, Sound::Babble(_)) {
+        LAST_MS.store(now + wait, Ordering::Relaxed);
+        LAST_LEN_MS.store(if win { 0 } else { (samples.len() as f32 / RATE * 1000.0) as u64 }, Ordering::Relaxed);
+    }
     let gain = 10f32.powf(volume_db.clamp(VOLUME_RANGE.0, VOLUME_RANGE.1) / 20.0);
     let bytes: Vec<u8> = samples
         .into_iter()
@@ -973,6 +999,7 @@ mod tests {
         .chain((0..8).map(|k| (format!("rise{k}"), Sound::Rise(k))))
         .chain([("fold".to_string(), Sound::Fold(true)), ("unfold".to_string(), Sound::Fold(false))])
         .chain([("meow".to_string(), Sound::Meow), ("purr".to_string(), Sound::Purr), ("chirp".to_string(), Sound::Chirp)])
+        .chain((0..5).map(|k| (format!("babble{k}"), Sound::Babble(k))))
         .collect();
         for (name, sound) in all {
             let x = sound.samples();
@@ -1196,6 +1223,9 @@ mod tests {
             TEST_HEARD.with(|h| h.borrow().clone())
         };
         let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"));
+        // A fresh clone has no target/ when CARGO_TARGET_DIR points elsewhere
+        // (the PS4 runner, run 105), so the good save needs the folder made.
+        std::fs::create_dir_all(dir).unwrap();
         assert_eq!(heard(dir.join("no-such-folder").join("snap.json")), vec![Sound::Nope]);
         let good = dir.join("audra-save-sound-test.json");
         assert_eq!(heard(good.clone()), vec![Sound::Done]);

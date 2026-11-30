@@ -7,6 +7,10 @@ Audra is a local mixer app with a kernel driver. It makes no internet connection
 - **Files it reads**: its settings, snapshots, workspaces, presets and colour themes (JSON). A crafted file that crashes or freezes Audra is worth reporting.
 - **Sound safety**: anything that can make Audra play a sudden loud sound, or send an open microphone to the speakers without saying so, is treated as a security issue too.
 
+## How the code is checked
+
+Every change to Audra's working repository is scanned on our own runner by three tools: gitleaks (secrets left in the code), semgrep (risky code patterns) and trivy (known holes in the libraries Audra uses). The scan reports problems for a person to read; it doesn't block anything by itself. Library updates come from Renovate (settings in [renovate.json](renovate.json)), and each update is built and tested before it's merged. Renovate and the scan run only on our own systems, never on GitHub.
+
 ## Supported versions
 
 Only the latest preview release gets fixes. Please reproduce a problem on the latest release first.

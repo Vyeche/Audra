@@ -1507,14 +1507,36 @@ pub const TRACE_LEN: usize = 125;
 /// runs, else, on an input, from the unit's meter (no turn-down yet).
 pub fn trace_tick(state: &mut TuxMix) {
     fit_tick(state);
+    // Its own pace, one reading each 32 ms however often the tick comes
+    // (a slow tick adds the reading for each step it missed, up to 16).
+    let now = std::time::Instant::now();
+    let steps = match state.dyn_trace_at {
+        Some(t) => (now.saturating_duration_since(t).as_millis() / 32).min(16) as usize,
+        None => 1,
+    };
+    if steps == 0 {
+        return;
+    }
+    state.dyn_trace_at = Some(match state.dyn_trace_at {
+        Some(t) if steps < 16 => t + std::time::Duration::from_millis(32 * steps as u64),
+        _ => now,
+    });
     let open: Vec<ChannelId> =
         state.flyout_open.iter().filter(|(_, k)| *k == FlyoutKind::Dynamics).map(|(c, _)| *c).filter(|&c| has_d(state, c)).collect();
     state.dyn_trace.retain(|c, _| open.contains(c));
+    // None open: its clock starts afresh with the next one (OpenCode's job
+    // 91: a panel opened again began with a flat stretch of up to 16
+    // readings left from the gap).
+    if open.is_empty() {
+        state.dyn_trace_at = None;
+    }
     for cid in open {
         let running = loop_of(state, cid).filter(|l| l.state() == DynState::Running).map(|l| (l.level_db(), l.meter_db()));
         let reading = running.or_else(|| level_now(state, cid).map(|l| (l, 0.0))).unwrap_or((-120.0, 0.0));
         let t = state.dyn_trace.entry(cid).or_default();
-        t.push_back(reading);
+        for _ in 0..steps {
+            t.push_back(reading);
+        }
         while t.len() > TRACE_LEN {
             t.pop_front();
         }

@@ -335,6 +335,31 @@ pub fn handle(state: &mut TuxMix, req: Request) -> Task<Message> {
                 }
             }
         }
+        // The helper cat: its state, and its interactions by name (pet, its
+        // menu and picks, a jump), for testing it (`tools/mcp`).
+        "cat_state" => {
+            req.reply.send(json!({"ok": true, "cat": crate::helper::report(state)}));
+            Task::none()
+        }
+        "cat" => {
+            let name = req.cmd.get("action").and_then(Value::as_str).unwrap_or("");
+            if name == "jump" {
+                let r = crate::helper::jump_now(state);
+                req.reply.send(json!({"ok": r.is_ok(), "error": r.err(), "cat": crate::helper::report(state)}));
+                return Task::none();
+            }
+            match crate::helper::action(state, name) {
+                Ok(message) => {
+                    let task = crate::app::update(state, message);
+                    req.reply.send(json!({"ok": true, "cat": crate::helper::report(state)}));
+                    task
+                }
+                Err(e) => {
+                    req.reply.send(json!({"ok": false, "error": e}));
+                    Task::none()
+                }
+            }
+        }
         "fold" => {
             let i = req.cmd.get("strip").and_then(Value::as_u64).unwrap_or(0) as usize;
             let task = crate::app::update(state, Message::ToggleCollapse(tuxmix_core::ChannelId::Input(i)));
@@ -402,5 +427,26 @@ mod tests {
         assert_eq!(ask(&mut state, json!({"cmd": "fx", "unit": "delay", "on": true}))["ok"], false);
         assert_eq!(ask(&mut state, json!({"cmd": "snapshot", "n": 9}))["ok"], false);
         assert_eq!(ask(&mut state, json!({"cmd": "snapshot", "n": 7}))["ok"], false);
+    }
+
+    #[test]
+    fn the_socket_drives_and_reads_the_cat() {
+        let mut state = crate::app::new(true, None, None);
+        state.ui_sounds = false;
+        let read = ask(&mut state, json!({"cmd": "cat_state"}));
+        assert_eq!(read["ok"], true);
+        assert!(read["cat"]["kind"].is_string() && read["cat"]["spots"].is_array());
+        // A pick through the socket, as its menu does it.
+        let girl = ask(&mut state, json!({"cmd": "cat", "action": "girl"}));
+        assert_eq!(girl["ok"], true);
+        assert_eq!(girl["cat"]["kind"], state.cat_kind.key());
+        let nap = ask(&mut state, json!({"cmd": "cat", "action": "nap"}));
+        assert_eq!(nap["cat"]["napping"], true);
+        // Asleep it won't jump; a wrong name says what there is.
+        let jump = ask(&mut state, json!({"cmd": "cat", "action": "jump"}));
+        assert_eq!(jump["ok"], false);
+        let wrong = ask(&mut state, json!({"cmd": "cat", "action": "fly"}));
+        assert_eq!(wrong["ok"], false);
+        assert!(wrong["error"].as_str().is_some_and(|e| e.contains("jump")));
     }
 }

@@ -1329,6 +1329,16 @@ pub enum Message {
     CatPoke,
     CatDrag(f32, f32),
     CatDrop(f32, f32),
+    /// A right-click on the cat at a point: its menu opens there; closed
+    /// by a pick, Escape or a press elsewhere (the owner, 2026-11-29:
+    /// "left and right click should do different actions").
+    CatMenu(iced::Rectangle),
+    CatMenuClose,
+    CatPick(crate::helper::CatPick),
+    /// The pointer came onto the cat's head where it stands over keys, or
+    /// left it: resting there, it walks along out of the way
+    /// (`helper::shoo`).
+    CatHead(bool),
     /// Milestones' cards and notes on or off (apart from Tips).
     SetMilestones(bool),
     /// The small wins' sparks and note on or off.
@@ -1949,6 +1959,10 @@ pub struct TuxMix {
     /// The last few seconds of each open D panel's input level and
     /// turn-down, one reading a tick, for its trace (`dynamics_panel`).
     pub dyn_trace: HashMap<ChannelId, VecDeque<(f32, f32)>>,
+    /// When the trace last took a reading: it keeps its own pace (one each
+    /// 32 ms), whatever the tick's (Fable's review: the cat's quicker idle
+    /// tick made it scroll faster).
+    pub dyn_trace_at: Option<Instant>,
     /// The open EQ panel's live spectrum (`live_spectrum`).
     pub eq_live: Option<crate::live_spectrum::Live>,
     /// Auto-Tune on the processed mic (prefs `auto_tune`; the owner,
@@ -2004,6 +2018,9 @@ pub struct TuxMix {
     /// The helper cat beside the foot card, its speech bubble (`helper.rs`;
     /// Audra settings → App).
     pub helper_cat: bool,
+    /// Which cat: a boy, a girl or neither (the owner, 2026-11-29: "give
+    /// the cat different genders", "allow the user to customize that").
+    pub cat_kind: crate::helper::CatKind,
     /// Where the cat is in its band and its walk (`helper::tick`).
     pub cat: crate::helper::CatState,
     /// The FX send (left, right) and return (left, right) meters.
@@ -3173,6 +3190,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         dyn_app_watch: None,
         dyn_off_armed: None,
         dyn_trace: HashMap::new(),
+        dyn_trace_at: None,
         eq_live: None,
         tune_on: false,
         capture_reduction: None,
@@ -3196,6 +3214,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         fx_return_ramps: HashMap::new(),
         made_heard: None,
         helper_cat: true,
+        cat_kind: crate::helper::CatKind::Neither,
         cat: crate::helper::CatState::default(),
         fx_meters: std::array::from_fn(|_| MeterAnim::new()),
         fx_presets: Default::default(),
@@ -4853,6 +4872,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         tips_shown: state.tips_shown.clone(),
         tips_off: !state.tips,
         helper_cat_off: !state.helper_cat,
+        cat_kind: Some(state.cat_kind.key().to_string()),
         milestones_off: !state.milestone_cards,
         small_wins_off: !state.small_wins,
         plain_names_off: !state.plain_names,
@@ -5106,6 +5126,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.tips_shown = prefs.tips_shown.clone();
     state.tips = !prefs.tips_off;
     state.helper_cat = !prefs.helper_cat_off;
+    state.cat_kind = prefs.cat_kind.as_deref().map(crate::helper::CatKind::from_key).unwrap_or_default();
     state.milestone_cards = !prefs.milestones_off;
     state.small_wins = !prefs.small_wins_off;
     state.plain_names = !prefs.plain_names_off;
@@ -6586,6 +6607,17 @@ fn is_undoable(message: &Message) -> bool {
     !matches!(
         message,
         Message::Tick
+            // The helper cat is never the mix: a pet, a drag, a hover or a
+            // menu pick took an undo step that undid nothing (one drag
+            // pushed out real history), marked the snapshot changed and was
+            // refused under the lock (Fable's review, 2026-11-29).
+            | Message::CatPoke
+            | Message::CatDrag(..)
+            | Message::CatDrop(..)
+            | Message::CatHead(_)
+            | Message::CatMenu(..)
+            | Message::CatMenuClose
+            | Message::CatPick(_)
             | Message::RouteMenu(_)
             | Message::RoomEq(_)
             | Message::ToggleRoomEq
@@ -7162,6 +7194,7 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 // Tab in Quick and the Matrix steps the views, as it did;
                 // Shift+Tab steps them back.
                 if step < 0 {
+                    crate::widgets::overhang::forget_marks();
                     state.view = match state.view {
                         View::Quick => View::Matrix,
                         View::Mixer => View::Quick,
@@ -7960,6 +7993,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             // Cycles all three views — previously skipped Quick (Matrix and
             // Mixer only), which read as broken since the tab bar itself
             // shows three tabs, not two.
+            crate::widgets::overhang::forget_marks();
             state.view = match state.view {
                 View::Quick => View::Mixer,
                 View::Mixer => View::Matrix,
@@ -7971,6 +8005,9 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::PreviewSound(sound) => crate::sounds::play(sound, state.ui_sound_db),
         Message::SetView(v) => {
             if v != state.view {
+                // The old page's marks for the cat go (its spots, busy boxes,
+                // strips).
+                crate::widgets::overhang::forget_marks();
                 state.key_focus = None;
                 // An ask left open doesn't wait for a return.
                 state.my_setup_replacing = false;
@@ -8060,7 +8097,10 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::EscapePressed => {
             // Topmost thing first: the modal outranks an in-place edit.
-            if state.explain {
+            if crate::helper::menu_open(state) {
+                // The cat's menu, small and over everything it opened on.
+                crate::helper::on_pointer(state, &Message::CatMenuClose);
+            } else if state.explain {
                 state.explain = false;
             } else if state.tray_asking {
                 // Not closing after all.
@@ -8896,6 +8936,9 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::VolumeChanged(cid, out, v) => {
+            // The helper cat notices a hand on a fader (it may rub or
+            // scratch the panel beside it).
+            crate::helper::strip_touched(state, cid);
             // A hand on an output's fader takes it from a Recall's ramp,
             // and on any fader from its glide.
             if let ChannelId::Output(ch) = cid {
@@ -8973,6 +9016,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::PanChanged(cid, out, pan) => {
+            crate::helper::strip_touched(state, cid);
             apply_grouped_pan(state, cid, out, pan);
         }
         Message::PanReset(cid, out) => {
@@ -9144,8 +9188,11 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::SetHelperCat(on) => {
             state.helper_cat = on;
             state.prefs_dirty = true;
+            // A menu left open on a hidden cat would hold Escape once.
+            crate::helper::close_menu(state);
         }
-        Message::CatPoke | Message::CatDrag(..) | Message::CatDrop(..) => crate::helper::on_pointer(state, &message),
+        Message::CatPoke | Message::CatDrag(..) | Message::CatDrop(..) | Message::CatMenu(..) | Message::CatMenuClose | Message::CatPick(_) => crate::helper::on_pointer(state, &message),
+        Message::CatHead(on) => crate::helper::head_hover(state, on, Instant::now()),
         Message::SetRecordFx(unit, on) => {
             let rec_words = |state: &TuxMix| take_fx(state).is_ok().then(|| take_fx_words(state));
             let before = rec_words(state);
@@ -9644,6 +9691,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             // From the moment the panel has slid in, not under its slide
             // (critique #107 A: the text re-wrapped under the outline).
             state.phones_cap_lit_at = Some(Instant::now() + crate::motion::PANEL_OPEN);
+            crate::widgets::overhang::forget_marks();
             state.view = View::Mixer;
             if let Some(&phones) = state.control_room.assign.phones_pairs().first() {
                 let cid = ChannelId::Output(crate::assist::pair_ch(state, phones));
@@ -9790,6 +9838,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
                 && crate::dynamics_panel::has_d(state, cid)
                 && !state.flyout_open.contains(&(cid, strip::FlyoutKind::Dynamics))
             {
+                crate::widgets::overhang::forget_marks();
                 state.view = View::Mixer;
                 // A folded strip shows no D key: unfolded first (critique
                 // #60 A 8: the card pointed at a key that wasn't there).
@@ -9869,6 +9918,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
                     ChannelId::Output(if state.device.outputs_one_per_pair() { pair } else { pair * 2 })
                 }
             };
+            crate::widgets::overhang::forget_marks();
             state.view = View::Mixer;
             if !state.flyout_open.contains(&(cid, strip::FlyoutKind::Settings)) {
                 open_flyout(state, cid, strip::FlyoutKind::Settings);
@@ -10250,6 +10300,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
 
         // ── Right sidebar ────────────────────────────────────────────
         Message::Undo => {
+            crate::helper::undo_seen(state);
             state.undo_gesture = None;
             // Taken back: the notice's key has done its job.
             state.notice_undo = None;
@@ -10303,6 +10354,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             }
         }
         Message::Redo => {
+            crate::helper::undo_seen(state);
             state.undo_gesture = None;
             state.notice_undo = None;
     state.undo_tip_kept = None;
@@ -11086,6 +11138,13 @@ const TICK_ACTIVE: Duration = Duration::from_millis(33);
 /// auto-save, the front panel); anything that changes the screen switches
 /// back to `TICK_ACTIVE` at once.
 const TICK_IDLE: Duration = Duration::from_millis(500);
+/// The tick while only the helper cat moves (about 20 a second).
+const TICK_CAT: Duration = Duration::from_millis(50);
+/// The cat awake and still: its breath, tail and ears at about 15 frames a
+/// second.
+const TICK_CAT_IDLE: Duration = Duration::from_millis(66);
+/// Resting (eyes half shut), slower: its breath only.
+const TICK_CAT_REST: Duration = Duration::from_millis(120);
 /// How long after the last change the tick stays fast: longer than the
 /// meters' release, so a fading peak is drawn to the end.
 const ACTIVE_FOR: Duration = Duration::from_millis(1500);
@@ -11117,9 +11176,27 @@ pub fn tick_interval(state: &TuxMix) -> Duration {
         || !state.fader_glides.is_empty()
         || !state.fx_return_ramps.is_empty()
         || crate::control_room::is_easing(state);
-    // A walk under way: smooth only while it lasts (never hidden).
-    if gliding || crate::keyfocus::kept() || (crate::helper::moving(state) && !state.window_hidden) {
+    if gliding || crate::keyfocus::kept() {
         return TICK_ACTIVE;
+    }
+    // The cat moving (a walk, going off a perch, a pop, words, a drag): smooth only while it
+    // lasts, never hidden, and at its own gentler rate when nothing else
+    // needs the fast one (the review: walks kept a 30 Hz tick 30-50% of
+    // the time). Its walks follow the clock, so their speed is the same.
+    if crate::helper::moving(state) && !state.window_hidden {
+        // Walking, at the full rate: at 50 ms its legs flickered (Fable's
+        // review).
+        return if is_active(state) || crate::helper::walking(state) { TICK_ACTIVE } else { TICK_CAT };
+    }
+    // Awake and in sight: smooth enough for its breath and its tail, still
+    // gentler than a walk's (the owner, 2026-11-29: "Animations feels
+    // stiff").
+    if !state.window_hidden && !is_active(state) {
+        match crate::helper::alive(state) {
+            Some(true) => return TICK_CAT_IDLE,
+            Some(false) => return TICK_CAT_REST,
+            None => {}
+        }
     }
     let remote_meters = state.mackie.on && state.mackie.meters || state.osc_tx.is_some();
     if !is_active(state) {
@@ -11451,12 +11528,14 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
     if state.explain {
         main = main.push(explain_banner(state));
     }
-    main = main.push(content);
+    // The page's box (the cat works out the empty foot under its rows from
+    // it), and the right-hand column as busy (it goes see-through over it).
+    main = main.push(crate::widgets::overhang::perch(content, crate::helper::PAGE_AREA));
     if state.show_osc_log {
-        main = main.push(osc_log_panel(state));
+        main = main.push(crate::widgets::overhang::perch(osc_log_panel(state), crate::helper::BUSY_OSC_LOG));
     }
     let main = main.width(Length::Fill).height(Length::Fill);
-    let mut base: Element<'_, Message> = row![main, sidebar::sidebar(state)]
+    let mut base: Element<'_, Message> = row![main, crate::widgets::overhang::perch(sidebar::sidebar(state), crate::helper::BUSY_SIDEBAR)]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -14467,6 +14546,22 @@ fn reset_mix_section(state: &TuxMix) -> Element<'_, Message> {
         .into()
 }
 
+/// "Your cat": a boy (a collar with a bell), a girl (a bow) or neither.
+fn cat_kind_row(state: &TuxMix, scale: f32) -> Element<'static, Message> {
+    use crate::helper::{CatKind, CatPick};
+    let cells: Vec<(&'static str, bool, Option<Message>)> = [CatKind::Boy, CatKind::Girl, CatKind::Neither]
+        .into_iter()
+        .map(|k| (k.label(), state.cat_kind == k, Some(Message::CatPick(CatPick::Kind(k)))))
+        .collect();
+    row![
+        text("Your cat").size(theme::TEXT_SM * scale).color(theme::text_sec()).width(Length::Shrink),
+        container(sidebar::segmented(&cells, scale)).width(Length::Fixed(240.0 * scale)),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
 /// Learning as you go (`tricks`): the cards' switch, how many tricks are
 /// found, and the tips brought back.
 fn learning_section(state: &TuxMix) -> Element<'_, Message> {
@@ -14483,11 +14578,14 @@ fn learning_section(state: &TuxMix) -> Element<'_, Message> {
         // The helper cat (the owner, 2026-11-26): its own switch.
         switch_row_note(
             "The helper cat",
-            "It walks about the window; drag it, or poke it for a tip",
+            "It walks about the window; drag it, click to pet it, right-click for its menu",
             state.helper_cat,
             Some(Message::SetHelperCat(!state.helper_cat)),
             scale,
         ),
+        // Which cat (the owner, 2026-11-29: "allow the user to customize
+        // that"); the cat's own menu has it too.
+        cat_kind_row(state, scale),
         // Its own switch (the owner, 2026-11-14): tips off no longer hides
         // the wins.
         // A short label and a grey line under it (critique #51: the long
@@ -16996,6 +17094,12 @@ pub enum ScrollTo {
     Mark(usize),
 }
 
+/// How wide an empty floor past a row's strips must be, at scale 1, to be
+/// a perch for the helper cat: what the big cat needs (`helper::FLOOR_MIN`
+/// of its own units, 129 px at 100%; Fable's review: a floor only the
+/// small cat fits isn't one).
+const FLOOR_PERCH_MIN_W: f32 = 129.0;
+
 /// Wraps a strip row: always left-aligned (stuck to the window's left
 /// edge), like a real mixer's channel strips, whether or not it fits —
 /// falls back to the horizontal scrollable only once it doesn't. Scrolling,
@@ -17005,9 +17109,20 @@ fn responsive_row<'a>(
     content_width: f32,
     available_width: f32,
     row: usize,
+    scale: f32,
 ) -> Element<'a, Message> {
     if content_width <= available_width {
-        content
+        // The empty floor past the last strip: the helper cat may stand
+        // there (`helper::PERCH_FLOOR_INPUTS`), where it's wide enough.
+        let floor = [Some(crate::helper::PERCH_FLOOR_INPUTS), Some(crate::helper::PERCH_FLOOR_PLAYBACK), None][row.min(2)];
+        match floor {
+            Some(id) if available_width - content_width >= FLOOR_PERCH_MIN_W * scale => row![
+                content,
+                crate::widgets::overhang::perch(iced::widget::Space::new().width(Length::Fill).height(Length::Fill), id)
+            ]
+            .into(),
+            _ => content,
+        }
     } else {
         // Its edges hold an open panel in, as the scroll held it in its
         // row before (`widgets::overhang`).
@@ -17671,6 +17786,7 @@ fn open_voice_from_quick(state: &mut TuxMix) {
     // keyboard follows into the panel and lands on its ON, rather than on
     // nothing (OpenCode's job 12).
     let by_key = matches!(state.key_focus, Some(crate::keyfocus::KeyFocus::Item(_))) && state.view == View::Quick;
+    crate::widgets::overhang::forget_marks();
     state.view = View::Mixer;
     state.key_focus = None;
     state.matrix_hover = None;
@@ -20400,6 +20516,7 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
             input_width + pb_width + 2.0 * pad,
             available_width + pad,
             0,
+            scale,
         ))
         .width(Length::Fill)
         .style(theme::floor(1))
@@ -20428,7 +20545,7 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
                         input_width > available_width,
                         scale,
                     ),
-                    responsive_row(input_strips, input_width, available_width, 0),
+                    responsive_row(input_strips, input_width, available_width, 0, scale),
                 ]
                 .spacing(theme::SPACE_LG)
                 .into(),
@@ -20460,7 +20577,7 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
                         pb_width > available_width,
                         scale,
                     ),
-                    responsive_row(pb_strips, pb_width, available_width, 1),
+                    responsive_row(pb_strips, pb_width, available_width, 1, scale),
                 ]
                 .spacing(theme::SPACE_LG)
                 .into(),
@@ -20508,7 +20625,7 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
         scale,
     ))
     .width(Length::Fixed(outputs_w));
-    let outputs_strips = container(responsive_row(out_strips, out_width, outputs_w, 2)).width(Length::Fixed(outputs_w));
+    let outputs_strips = container(responsive_row(out_strips, out_width, outputs_w, 2, scale)).width(Length::Fixed(outputs_w));
     // TotalMix's column of Control Room keys beside Main and the Phones.
     let cr_strips: Element<'_, Message> = if crate::control_room::keys_in_mixer(state) {
         // The key column stands on the same desk as Main and the Phones.
@@ -20536,7 +20653,22 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
     // The two blocks' heads on one line and their strips on the next, so a
     // Control Room panel can float over the strips of either (it floats
     // at the strips' height, never over the heads).
-    let bottom_strips: Element<'_, Message> = row![outputs_strips, cr_strips].spacing(cr_gap).into();
+    // The free floor right of the Control Room: the helper cat may stand
+    // there (the owner dropped it there, 2026-11-29), unless a Control
+    // Room panel floats into it.
+    // The row's spacing puts a gap before the floor too (Fable's review).
+    let cr_floor_w = available_width - (outputs_w + 2.0 * cr_gap + cr_width);
+    let bottom_strips: Element<'_, Message> = if cr_overlay.is_none() && cr_floor_w >= FLOOR_PERCH_MIN_W * scale {
+        row![
+            outputs_strips,
+            cr_strips,
+            crate::widgets::overhang::perch(iced::widget::Space::new().width(Length::Fill).height(Length::Fill), crate::helper::PERCH_FLOOR_OUTPUTS)
+        ]
+        .spacing(cr_gap)
+        .into()
+    } else {
+        row![outputs_strips, cr_strips].spacing(cr_gap).into()
+    };
     let bottom_strips = match cr_overlay {
         // Into the free floor right of the Control Room where there's room
         // (critique #15, the owner's choice: at 1280 it covered ADAT5/6
@@ -20723,17 +20855,21 @@ fn folded_floor<'a>(
     };
     // The band lit as a strip is: a wash of the lamp, and its light thrown
     // round it (`strip_glow`), cross-fading with the strips (`glow` 0..1).
-    hint(
-        container(
-            button(head)
-                .padding([theme::SPACE_LG, theme::SPACE_XL])
-                .width(Length::Fill)
-                .style(theme::folded_floor(tone, glow))
-                .on_press(Message::ToggleFloor(floor)),
-        )
-        .style(theme::strip_glow(false, glow)),
-        tip,
-        scale,
+    // The whole band is busy for the cat (its mix keys ride on it).
+    crate::widgets::overhang::perch(
+        hint(
+            container(
+                button(head)
+                    .padding([theme::SPACE_LG, theme::SPACE_XL])
+                    .width(Length::Fill)
+                    .style(theme::folded_floor(tone, glow))
+                    .on_press(Message::ToggleFloor(floor)),
+            )
+            .style(theme::strip_glow(false, glow)),
+            tip,
+            scale,
+        ),
+        crate::helper::BUSY_FOLDED + floor as u8,
     )
 }
 
@@ -20921,12 +21057,20 @@ fn floor_head<'a>(
         None if !guide.is_empty() && !guide.chars().any(|c| c.is_ascii_digit()) => (String::new(), Some(guide)),
         None => (guide, None),
     };
+    // A row heading's empty middle: the helper cat's perch. A fixed
+    // height, not Fill: a filling space stretched the folded rows'
+    // headings; a zero-high one is never drawn. Not on the folded outputs'
+    // band: its mix keys ride on top of it, and the cat sat on them, its
+    // box catching their presses (Fable's review, 2026-11-28).
+    let middle = iced::widget::Space::new().width(Length::Fill).height(Length::Fixed(18.0 * scale));
+    let middle: Element<'a, Message> = if name == "Hardware outputs" && open == Some(false) {
+        middle.into()
+    } else {
+        crate::widgets::overhang::perch(middle, crate::helper::perch_of_heading(name))
+    };
     let mut head = row![
         title,
-        // A row heading's empty middle: the helper cat's perch.
-        // A fixed height, not Fill: a filling space stretched the folded
-        // rows' headings; a zero-high one is never drawn.
-        crate::widgets::overhang::perch(iced::widget::Space::new().width(Length::Fill).height(Length::Fixed(18.0 * scale)), crate::helper::perch_of_heading(name)),
+        middle,
         text(range)
             .font(theme::MONO)
             .size(theme::TEXT_SM * scale)
@@ -20939,7 +21083,9 @@ fn floor_head<'a>(
     if let Some(s) = sentence {
         head = head.push(text(s).size(theme::TEXT_SM * scale).color(theme::muted()).wrapping(iced::advanced::text::Wrapping::None));
     }
-    head.into()
+    // Its keys and words are busy for the cat (see-through over them on its
+    // walkway); its empty middle stays a perch.
+    crate::widgets::overhang::perch(head, crate::helper::BUSY_HEADINGS + crate::helper::perch_of_heading(name))
 }
 
 /// One mixer floor: a full-width band of ground tone `tone` (0 inputs,
@@ -22854,9 +23000,26 @@ mod tests {
 
     #[test]
     fn the_tick_slows_down_at_rest_and_speeds_up_on_any_activity() {
-        use super::{tick_interval, TICK_ACTIVE, TICK_IDLE};
+        use super::{tick_interval, TICK_ACTIVE, TICK_CAT_IDLE, TICK_IDLE};
         let mut state = new(true, None, None);
         state.last_activity = Instant::now() - Duration::from_secs(10);
+        // The cat awake keeps it smooth (its breath and tail); asleep, or
+        // switched off, the tick rests.
+        state.animations = true;
+        state.helper_cat = true;
+        // Somewhere to be (no cat drawn, no quick tick: Fable's review).
+        crate::widgets::overhang::test_perch(2, iced::Rectangle { x: 100.0, y: 400.0, width: 400.0, height: 18.0 });
+        assert_eq!(tick_interval(&state), TICK_CAT_IDLE, "the cat awake");
+        state.last_activity = Instant::now() - Duration::from_secs(400);
+        assert_eq!(tick_interval(&state), TICK_IDLE, "the cat asleep");
+        // Unplugged it never dozes off, but it isn't easy either: the tick
+        // rests (Fable's review: 15 a second for hours).
+        state.last_activity = Instant::now() - Duration::from_secs(10);
+        state.connected = false;
+        assert_eq!(tick_interval(&state), TICK_IDLE, "worried, still");
+        state.connected = true;
+        state.last_activity = Instant::now() - Duration::from_secs(10);
+        state.helper_cat = false;
         assert_eq!(
             tick_interval(&state),
             TICK_IDLE,
@@ -26680,7 +26843,7 @@ mod free_routing_tests {
 
     #[test]
     fn the_recordings_folder_is_kept_and_its_takes_read_when_the_page_opens() {
-        let dir = std::env::temp_dir().join(format!("audra-rec-folder-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("audra-rec-folder-page-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Audra take.wav"), crate::recorder::header(1, 48_000, 3 * 48_000 * 2)).unwrap();
