@@ -3366,7 +3366,8 @@ impl canvas::Program<Message> for Roamer {
             let at = Point::new(feet.x + 10.0 * s, feet.y - (EARS + 8.0 + rise) * s);
             heart(&mut f, at, 5.0 * s, 1.0 - k * k);
         }
-        drop(f);
+        // The pen's borrow of the frame ends here, its last use (a
+        // `drop(f)` did nothing more, and CI's clippy refuses it).
         if let Some((words, _)) = &self.bubble {
             // Faint under the pointer, so what's under it shows, yet
             // still readable (Fable's review). The pointer's state is the
