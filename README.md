@@ -1,5 +1,7 @@
 # Audra
 
+[![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![security scan: gitleaks · semgrep · trivy](https://img.shields.io/badge/security%20scan-gitleaks%20%C2%B7%20semgrep%20%C2%B7%20trivy-2da44e)](SECURITY.md#how-the-code-is-checked)
+
 **A friendly mixer for the RME Babyface Pro FS on Linux.** Audra walks you through setting up your mic and headphones, sets up a podcast, a call, a recording or a stream in one press, and looks after your ears and speakers while you learn: it never puts an open mic in the speakers by itself, levels glide instead of jumping, and 48V waits for your own press. Underneath is the full mixer the unit is known for, working the way the Windows mixer does (input, playback and output rows, a submix for every output, a Control Room and a routing matrix), in a look of its own. It runs with the unit in its regular USB mode (PC mode, `2a39:3fc0`).
 
 Audra stands on two community projects by ismail-bahloul: the [`snd-usb-babyface-pro`](https://github.com/ismail-bahloul/babyface-pro-linux) kernel driver and [TuxMix](https://github.com/ismail-bahloul/TuxMix). See [Audra and TuxMix](#audra-and-tuxmix).
