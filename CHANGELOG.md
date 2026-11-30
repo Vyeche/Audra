@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 — early preview (2026-11-30)
+
+The helper cat comes alive: twice the size, it walks on four legs, jumps between its spots, has moods of its own, and answers a click and a right-click.
+
+- **Bigger and easier to see:** twice the size, with a lighter grey coat and a soft glow instead of the white sticker outline. It rests on empty spots only: the open floor at the end of a row of strips, right of the Control Room, beside the Matrix's grid, or the empty space under the rows. Where a page has no room for it (a small window, 150% zoom), it sits small on the top bar instead.
+- **It jumps between its spots:** a crouch, a leap in an arc and a soft landing, on every page. It's always solid and catches your click wherever it is. When you switch pages it's on the new page's empty spot at once.
+- **Click it to pet it:** it purrs, squints happily and a heart floats up. Pet it too many times in a row and it gets cross for a moment.
+- **Right-click it for its menu,** wherever it is: something to say (what's going on, then a tip or your badges), a tip, your badges, take a nap or wake up, stay here or wander about, which cat, and hide the cat.
+- **Tips it shows you:** for a tip about a strip's name or fader it points its paw at the spot from where it sits, its eyes on it, a dotted trail and a ring there, then it tells you.
+- **It talks:** soft little "mrrp" sounds while its words are new (they follow the UI sounds switch and stay quiet while you record or a mic is live).
+- **Your cat, your choice:** a boy (a collar and bell), a girl (a bow) or neither, in its menu and in Audra settings → App.
+- **Moods and reactions:** it rests with its eyes half shut after a quiet minute and dozes after three; when you unmute something it rubs against the panel beside it and purrs; now and then, when you use a strip in its row (a mute, a solo, a fader, a pan), it goes to that side and rubs against the panel there or scratches its edge with both paws; its ears droop when something mutes; it tilts its head at Undo; it nods at a snapshot, flinches at a clip light, and keeps quiet while you record or a mic is live. Its moods show in its body only, never as the only sign of anything.
+- **It walks for real:** three-quarter on, its face forward, on legs that bend at the joint, one foot at a time, without sliding; it breathes, an ear twitches now and then, and its tail stands up beside its speaker and swishes. Now and then it stretches with a yawn, licks a paw and wipes it over its ear, looks around, or lies down for a while.
+- **Its eyes follow the mouse**, and its speech bubble fades while the pointer is on it.
+- **For testing:** Audra's control tools can pet the cat, open its menu, make it jump and read what it's doing, and draw it in any pose without opening a window.
+- **Fixed:** clicking, dragging or pointing at the cat no longer counts as a change to your mix (it added empty Undo steps, marked your snapshot as changed, and was refused while the mix was locked).
+- **Two libraries updated** (the log lines and the tray icon).
+- **Checks:** the README shows how Audra's code is checked (a security scan and dependency updates on our own systems), and SECURITY.md says how.
 
 ## 0.1.4 — early preview (2026-11-27)
 

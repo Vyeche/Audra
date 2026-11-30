@@ -7,8 +7,10 @@ Audra listens on $XDG_RUNTIME_DIR/audra-control.sock when started with
 As an MCP server (stdio, JSON-RPC 2.0; no packages needed):
     python3 -I tools/mcp/audra_mcp.py
 Tools: audra_keys, audra_press, audra_view, audra_state, audra_screenshot,
-audra_clap
-(the screenshot comes back as an image, so the session sees the window).
+audra_clap, audra_cat, audra_cat_state (the screenshot comes back as an
+image, so the session sees the window), and audra_cat_capture, which needs
+no running Audra: it draws the simulation off-screen (--screenshot, never a
+window) with the helper cat set to a pose, and returns the picture.
 
 As a command line, for a quick check:
     python3 -I tools/mcp/audra_mcp.py keys
@@ -17,13 +19,19 @@ As a command line, for a quick check:
     python3 -I tools/mcp/audra_mcp.py state
     python3 -I tools/mcp/audra_mcp.py clap
     python3 -I tools/mcp/audra_mcp.py screenshot /abs/path.png
+    python3 -I tools/mcp/audra_mcp.py cat [pet|menu|tip|jump|...]
+    python3 -I tools/mcp/audra_mcp.py cat-capture mood=angry kind=girl OUT.png
 """
 import base64
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
+
+# The repository, for the capture tool's binary and settings.
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # The real Audra by default; AUDRA_CONTROL_SOCKET points elsewhere, e.g. the
 # simulation's audra-mock-control.sock.
@@ -93,6 +101,41 @@ TOOLS = [
         "description": "Take a picture of Audra's window as it is now; returns the image.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "audra_cat",
+        "description": "Interact with the helper cat in the running Audra, as the pointer or its menu would: pet (a click), menu (a right-click), close, talk, tip, badges, nap, wake, stay, wander, hide, show, boy, girl, neither, jump (to another spot now). Returns the cat's state after.",
+        "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["pet", "menu", "close", "talk", "tip", "badges", "nap", "wake", "stay", "wander", "hide", "show", "boy", "girl", "neither", "jump"]}}, "required": ["action"]},
+    },
+    {
+        "name": "audra_cat_state",
+        "description": "Read the helper cat's state in the running Audra: its spot and the spots on the page, its size, mood, act, whether it's walking, jumping, pointing, napping or staying, its menu, what it's saying.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "audra_cat_capture",
+        "description": "Picture the helper cat in a pose without any running Audra: draws the simulation off-screen (never a window, never sound) and returns the image, plus where the cat may sit. Every field is optional.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "view": {"type": "string", "enum": ["mixer", "matrix", "quick"]},
+                "size": {"type": "string", "description": "window size, e.g. 1264x745"},
+                "settings": {"type": "string", "description": "a settings folder in target/capture-cfg: dark (default), light, dark-out / light-out (the Mixer's outputs row open), dark-big, z125, z150 (zoom)..."},
+                "bin": {"type": "string", "description": "the app to draw with, relative to the repository (default target/release/audra), e.g. a reviewer's own copy"},
+                "look": {"type": "string", "description": "where its eyes look: 'x,y'"},
+                "at": {"type": "string", "description": "pin the cat's feet: 'x,y' (sitting) or 'x,y,1' (walking)"},
+                "clock": {"type": "number", "description": "seconds on its clock (walk step, blinks)"},
+                "mood": {"type": "string", "enum": ["easy", "rest", "doze", "rub", "aww", "tilt", "angry", "onair", "mic", "worried", "cheer", "flinch", "nod"]},
+                "act": {"type": "string", "description": "stretch|groom|look|loaf, optionally ',seconds' in"},
+                "kind": {"type": "string", "enum": ["boy", "girl", "neither"]},
+                "pet": {"type": "number", "description": "seconds since a pet (the heart)"},
+                "menu": {"type": "boolean", "description": "its right-click menu open (needs 'at')"},
+                "say": {"type": "string", "description": "words in its bubble"},
+                "point": {"type": "string", "description": "pointing at a spot: 'x,y,seconds'"},
+                "leap": {"type": "string", "description": "a jump frame: 'x0,y0,x1,y1,seconds'"},
+                "claw": {"type": "boolean", "description": "scratching the panel's edge"},
+            },
+        },
+    },
 ]
 
 
@@ -121,9 +164,65 @@ def call(name: str, args: dict) -> list:
                 data = base64.b64encode(f.read()).decode()
             os.unlink(path)
             return [{"type": "image", "data": data, "mimeType": "image/png"}, {"type": "text", "text": json.dumps(reply)}]
+    elif name == "audra_cat":
+        reply = ask({"cmd": "cat", "action": args.get("action", "")})
+    elif name == "audra_cat_state":
+        reply = ask({"cmd": "cat_state"})
+    elif name == "audra_cat_capture":
+        return cat_capture(args)
     else:
         reply = {"ok": False, "error": f"unknown tool {name}"}
     return [{"type": "text", "text": json.dumps(reply, indent=1)}]
+
+
+def on(value) -> bool:
+    """A yes from JSON or the command line ("1", "true", "yes", "on")."""
+    return value is True or (isinstance(value, (int, float)) and value != 0) or str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def cat_capture(args: dict) -> list:
+    """Draws the simulation off-screen with the cat pinned to a pose."""
+    binary = os.path.normpath(os.path.join(REPO, args.get("bin") or os.path.join("target", "release", "audra")))
+    if not binary.startswith(REPO + os.sep) or not os.access(binary, os.X_OK):
+        return [{"type": "text", "text": json.dumps({"ok": False, "error": f"no app at {binary}: cargo build --release -p audra"})}]
+    cfgs = os.path.join(REPO, "target", "capture-cfg")
+    settings = str(args.get("settings") or args.get("theme") or "dark")
+    if os.sep in settings or not os.path.isdir(os.path.join(cfgs, settings)):
+        return [{"type": "text", "text": json.dumps({"ok": False, "error": f"no settings folder {settings!r}; there are: {sorted(os.listdir(cfgs))}"})}]
+    env = dict(os.environ)
+    env.update({"XDG_CONFIG_HOME": os.path.join(cfgs, settings), "AUDRA_MOCK_DEMO": "1", "AUDRA_PROBE": "perches", "AUDRA_CAT": str(args.get("clock", 3))})
+    pins = {"at": "AUDRA_CAT_AT", "mood": "AUDRA_CAT_MOOD", "act": "AUDRA_CAT_ACT", "kind": "AUDRA_CAT_KIND", "pet": "AUDRA_CAT_PET", "say": "AUDRA_CAT_SAY", "point": "AUDRA_CAT_POINT", "leap": "AUDRA_CAT_LEAP", "look": "AUDRA_CAT_LOOK"}
+    for key, var in pins.items():
+        if args.get(key) not in (None, ""):
+            value = str(args[key])
+            if key == "at" and value.count(",") == 1:
+                value += ",0"
+            env[var] = value
+    if on(args.get("menu")):
+        env["AUDRA_CAT_MENU"] = "1"
+    if on(args.get("claw")):
+        env["AUDRA_CAT_CLAW"] = "1"
+    view = args.get("view") or "mixer"
+    if view not in ("mixer", "matrix", "quick"):
+        view = "mixer"
+    size = args.get("size") or "1264x745"
+    # The picture goes through the project's own target folder, never /tmp.
+    scratch = os.path.join(REPO, "target", "mcp-cat")
+    os.makedirs(scratch, exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="capture-", suffix=".png", dir=scratch)
+    os.close(fd)
+    try:
+        run = subprocess.run([binary, "--mock", "--view", view, "--size", size, "--screenshot", path], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        with open(path, "rb") as f:
+            data = base64.b64encode(f.read()).decode()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [{"type": "text", "text": json.dumps({"ok": False, "error": str(e)})}]
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+    # Its spots only (ids under 99; 99 and up are the page and busy areas).
+    probe = [line for line in run.stdout.splitlines() if line.startswith("usable") or (line.startswith("perch ") and line.split()[1].rstrip(":").isdigit() and int(line.split()[1].rstrip(":")) < 99)]
+    return [{"type": "image", "data": data, "mimeType": "image/png"}, {"type": "text", "text": json.dumps({"ok": run.returncode == 0, "view": view, "size": size, "spots": probe})}]
 
 
 def serve() -> None:
@@ -171,6 +270,19 @@ def main() -> None:
         out = ask({"cmd": "snapshot", "n": int(rest[0])})
     elif cmd == "fx":
         out = ask({"cmd": "fx", "unit": rest[0], "on": rest[1] == "on"})
+    elif cmd == "cat":
+        out = ask({"cmd": "cat", "action": rest[0]}) if rest else ask({"cmd": "cat_state"})
+    elif cmd == "cat-capture":
+        # cat-capture key=value ... OUT.png: the off-screen picture to a file.
+        if not rest or "=" in rest[-1] or not rest[-1].endswith(".png"):
+            print("usage: cat-capture [key=value ...] OUT.png   (keys: view size settings bin at clock mood act kind pet menu say point leap claw look)", file=sys.stderr)
+            sys.exit(2)
+        args = dict(a.split("=", 1) for a in rest[:-1])
+        blocks = cat_capture(args)
+        if blocks[0]["type"] == "image":
+            with open(os.path.abspath(rest[-1]), "wb") as f:
+                f.write(base64.b64decode(blocks[0]["data"]))
+        out = json.loads(blocks[-1]["text"])
     else:
         out = ask({"cmd": cmd})
     print(json.dumps(out, indent=1))

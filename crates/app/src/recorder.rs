@@ -1240,7 +1240,7 @@ mod tests {
     fn a_writable_folder_passes_and_leaves_no_probe_behind() {
         // Job 19: a folder picked in Settings is checked when it is
         // picked, so a take isn't refused at the next Rec.
-        let dir = std::env::temp_dir().join(format!("audra-rec-folder-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("audra-rec-folder-probe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(check_folder(&dir).is_ok());

@@ -776,10 +776,12 @@ fn grid_view(state: &TuxMix, size: iced::Size) -> Element<'_, Message> {
         .direction(scrollable::Direction::Horizontal(theme::thin_scrollbar()))
         .width(Length::Shrink)
         .style(theme::scrollable);
-    container(container(sideways).style(theme::panel).padding(pad))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    // The grid is busy for the cat; the room right of it, before the
+    // window's column, is an empty spot it may sit on (the owner, 2026-11-30:
+    // on this page it was always see-through on its walkway).
+    let panel = crate::widgets::overhang::perch(container(sideways).style(theme::panel).padding(pad), crate::helper::BUSY_MATRIX);
+    let room = crate::widgets::overhang::perch(iced::widget::Space::new().width(Length::Fill).height(Length::Fill), crate::helper::PERCH_FLOOR_SIDE);
+    iced::widget::row![panel, room].width(Length::Fill).height(Length::Fill).into()
 }
 
 /// What the grid's size depends on, besides the scale.

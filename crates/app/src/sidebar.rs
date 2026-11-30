@@ -3128,7 +3128,7 @@ fn segmented_row<'a>(
 
 /// An N-way segmented switch in the shared track: `(label, lit, message)`
 /// per cell, `None` leaving a cell inert.
-fn segmented<'a>(cells: &[(&'a str, bool, Option<Message>)], scale: f32) -> Element<'a, Message> {
+pub(crate) fn segmented<'a>(cells: &[(&'a str, bool, Option<Message>)], scale: f32) -> Element<'a, Message> {
     let mut r = row![].spacing(theme::SPACE_HAIRLINE * scale);
     for (label, lit, msg) in cells {
         r = r.push(
@@ -3527,7 +3527,7 @@ fn options_panel(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     body = body.push(options_row_note(
         "cat",
         segmented_row("on", "off", state.helper_cat, Some(Message::SetHelperCat(true)), Some(Message::SetHelperCat(false)), scale),
-        "The cat that walks about the window. Drag it, or poke it for a tip.",
+        "The cat that walks about the window. Drag it, click to pet it, right-click for its menu.",
         scale,
     ));
 

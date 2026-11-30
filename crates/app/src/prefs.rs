@@ -78,6 +78,9 @@ pub struct Prefs {
     /// The helper cat switched off (Audra settings → App).
     #[serde(default)]
     pub helper_cat_off: bool,
+    /// Which cat: "boy", "girl" or "neither" (`helper::CatKind`).
+    #[serde(default)]
+    pub cat_kind: Option<String>,
     /// Milestones' cards and notes switched off on their own (the owner,
     /// 2026-11-14: "Silence milestones can be a seperate option"); before,
     /// Tips off took them too.
@@ -507,6 +510,7 @@ mod tests {
             shimmers_shown: vec!["fold".into()],
             tips_off: true,
             helper_cat_off: true,
+            cat_kind: None,
             milestones_off: true,
             small_wins_off: true,
             plain_names_off: true,

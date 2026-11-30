@@ -543,7 +543,7 @@ pub fn view(state: &TuxMix) -> Element<'_, Message> {
     let top = ((room - CONTENT_H * scale) / 3.0).max(theme::SPACE_XL * scale);
     iced::widget::mouse_area(
         container(
-            scrollable(container(body).center_x(Length::Fill).padding(iced::Padding {
+            scrollable(container(crate::widgets::overhang::perch(body, crate::helper::BUSY_QUICK)).center_x(Length::Fill).padding(iced::Padding {
                 top,
                 right: theme::SPACE_XXL * scale,
                 bottom: theme::SPACE_XL * scale,
