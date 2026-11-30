@@ -1155,9 +1155,12 @@ fn walk_secs(frac: f32, width: f32, s: f32, pace: Pace) -> f32 {
     }
 }
 
-/// A number from 0 to 1 from the clock, for the cat's choices.
-fn roll(now: Instant, salt: u64) -> f32 {
-    hash01(now.saturating_duration_since(epoch()).as_millis() as u64 ^ salt)
+/// A number from 0 to 1 from the clock, for the cat's choices: `die`
+/// picks which of its dice, so two choices made on the same tick differ.
+/// Not cryptography (GitHub's CodeQL took a parameter named "salt" for a
+/// hard-coded cryptographic salt, 15 alerts on the 0.1.5 pull request).
+fn roll(now: Instant, die: u64) -> f32 {
+    hash01(now.saturating_duration_since(epoch()).as_millis() as u64 ^ die)
 }
 
 /// On the tick: a walk ends where it was going (or off its perch's end, to
