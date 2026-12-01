@@ -2656,7 +2656,9 @@ pub(crate) fn chip_named_room(state: &TuxMix, scale: f32) -> f32 {
     let (_, status_label) = device_state(state);
     let display_name = state.device.model_name().strip_suffix(" (mock)").unwrap_or(state.device.model_name());
     let chrome = 7.0 + 2.0 * theme::SPACE_SM + 2.0 * theme::SPACE_MD + 4.0;
-    (display_name.chars().count() as f32 * 8.4 + theme::SPACE_SM + status_label.chars().count() as f32 * 6.8 + chrome) * scale
+    // The normal state's word isn't needed beside the name (`device_button`).
+    let state_w = if status_label == "Proprietary" { 0.0 } else { status_label.chars().count() as f32 * 6.8 };
+    (display_name.chars().count() as f32 * 8.4 + theme::SPACE_SM + state_w + chrome) * scale
 }
 
 pub(crate) fn device_button(state: &TuxMix, scale: f32, room: f32) -> Element<'_, Message> {
@@ -2691,8 +2693,19 @@ pub(crate) fn device_button(state: &TuxMix, scale: f32, room: f32) -> Element<'_
         let name_w = if with_name { display_name.chars().count() as f32 * 8.4 + theme::SPACE_SM } else { 0.0 };
         (name_w + line.chars().count() as f32 * 6.8 + chrome) * scale + pitch_w
     };
+    // "Proprietary" is the normal state (the unit, Audra's driver): when
+    // room runs short it goes before the name, which stays (the owner,
+    // 2026-11-14: "Babyface Pro FS" on the chip, "Proprietary" dropped
+    // when narrow). The other states still win over the name: they say
+    // whether anything reaches the unit.
+    let normal = status_label == "Proprietary";
+    let clock = clock_line(state, &settings.clock_source);
     let (show_name, line) = if width(true, &full) <= room {
         (true, full)
+    } else if normal && width(true, &clock) <= room {
+        (true, clock)
+    } else if normal && width(true, "") <= room {
+        (true, String::new())
     } else if width(true, status_label) <= room {
         (true, status_label.to_string())
     } else if width(false, &full) <= room {
