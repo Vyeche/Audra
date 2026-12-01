@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The gauntlet's hygiene check: no secrets, no internal files (the public
-# copy's drop list), no file over 5 MB, in what a change adds.
+# copy's drop list), no file over 5 MB, in what a change adds, and no
+# script losing its run permission.
 #
 #   bash tools/checks/totalMix-hygiene.sh [BASE]     (BASE: origin/main)
 #
@@ -72,6 +73,17 @@ secrets=$(git diff -U0 "$MB" HEAD | grep -E '^\+' | grep -nE \
 if [ -n "$secrets" ]; then
     echo "hygiene: something that looks like a secret in the added lines:" >&2
     printf '%s\n' "$secrets" | cut -c1-120 >&2
+    fail=1
+fi
+
+# 4. Run permission: a script that could run (100755) must not lose it
+# (Terminal Launcher's PR #26 took two scripts to 644 unnoticed). Most of
+# Audra's scripts are run as `bash x.sh` / `python3 x.py` and were never
+# executable, so only a loss is refused.
+lost=$(git -c core.quotepath=off diff --raw "$MB" HEAD | awk -F'\t' '{split($1, m, " "); if (m[1] == ":100755" && m[2] == "100644") print $2}')
+if [ -n "$lost" ]; then
+    echo "hygiene: files lost their run permission (fix: git update-index --chmod=+x $(echo $lost)):" >&2
+    printf '%s\n' "$lost" | sed 's/^/  /' >&2
     fail=1
 fi
 
