@@ -48,7 +48,7 @@ env:
 jobs:
   plan:
     name: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -78,7 +78,7 @@ jobs:
 
   lint:
     name: lint (actionlint)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -96,7 +96,7 @@ jobs:
 
   hygiene:
     name: hygiene (secrets, internal files, big files)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -110,7 +110,7 @@ jobs:
 
   safety:
     name: safety gate (what plays where needs a test)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -130,7 +130,7 @@ jobs:
     name: build, tests and lints
     needs: plan
     if: needs.plan.outputs.code == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -164,7 +164,7 @@ jobs:
     name: screenshots (evidence, not a gate)
     needs: plan
     if: needs.plan.outputs.code == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     continue-on-error: true
     permissions:
@@ -202,7 +202,7 @@ jobs:
     name: audra / required
     if: always()
     needs: [plan, lint, hygiene, safety, build-test, screenshots]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:
