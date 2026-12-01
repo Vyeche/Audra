@@ -1270,10 +1270,14 @@ mod tests {
         assert!(x.is_finite());
         // The budget is for a desktop. The PS4 test runner (1.8 GHz, eco
         // mode) measured 1349 µs (run 125), so there it reports instead.
+        // GitHub's shared runners measured 417-430 µs even as the fastest
+        // of five (the 0.1.5 and 0.1.6 pull requests): there the budget is
+        // the glide step itself, 667 µs less a margin.
+        let budget = if std::env::var_os("GITHUB_ACTIONS").is_some() { 600.0 } else { 400.0 };
         if std::env::var_os("AUDRA_SLOW_MACHINE").is_some() {
-            eprintln!("cap check: {each:.0} µs a call (budget 400 µs, not held on a slow machine)");
+            eprintln!("cap check: {each:.0} µs a call (budget {budget} µs, not held on a slow machine)");
         } else {
-            assert!(each < 400.0, "{each:.0} µs a call");
+            assert!(each < budget, "{each:.0} µs a call (budget {budget} µs)");
         }
     }
 
