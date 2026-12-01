@@ -34,7 +34,7 @@ Paste the last line (`target/gauntlet/summary.txt`) into the pull request.
 | tests | `cargo test --workspace`, the speaker, mic and stream safety tests included | yes |
 | lints | Clippy's "correctness" and "suspicious" checks | yes |
 | safety gate | a change to what plays where comes with a test | yes |
-| hygiene | no secrets, no internal files, nothing over 5 MB | yes |
+| hygiene | no secrets, no internal files, nothing over 5 MB, no file losing its run permission (fix: `git update-index --chmod=+x FILE`) | yes |
 | screenshots | the app drawn off screen, attached for the reviewer | no |
 | merge freeze | merges paused for a release; never your fault | while on |
 
