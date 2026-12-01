@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The gauntlet's hygiene check: no secrets, no internal files (the public
-# copy's drop list), no file over 5 MB, in what a change adds, and no
-# script losing its run permission.
+# copy's drop list), no file over 5 MB, in what a change adds, no file
+# losing its run permission, and (in the public copy) no odd things in the
+# tree (totalMix-odd-things.py).
 #
 #   bash tools/checks/totalMix-hygiene.sh [BASE]     (BASE: origin/main)
 #
@@ -85,6 +86,15 @@ if [ -n "$lost" ]; then
     echo "hygiene: files lost their run permission (fix: git update-index --chmod=+x $(echo $lost)):" >&2
     printf '%s\n' "$lost" | sed 's/^/  /' >&2
     fail=1
+fi
+
+# 5. Odd things in the whole tree (totalMix-odd-things.py: hidden
+# characters, symlinks, stray binaries, root in scripts, unpinned
+# workflows). In the public copy only: the working repo keeps reference
+# material and one-off scripts that never go public.
+if [ ! -d publish ]; then
+    echo "hygiene: odd things"
+    python3 -I tools/checks/totalMix-odd-things.py . || fail=1
 fi
 
 if [ "$fail" = 0 ]; then

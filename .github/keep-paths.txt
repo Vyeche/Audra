@@ -3,6 +3,7 @@
 tools/checks/totalMix-gauntlet.sh
 tools/checks/totalMix-safety-gate.sh
 tools/checks/totalMix-hygiene.sh
+tools/checks/totalMix-odd-things.py
 tools/checks/totalMix-lints.sh
 tools/checks/totalMix-gauntlet-shots.sh
 tools/checks/totalMix-voice-quality.py
