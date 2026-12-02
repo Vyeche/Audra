@@ -65,12 +65,15 @@ jobs:
           guarded="$(gh api --paginate "$files" --jq ".[] | .filename, (.previous_filename // empty) | select(test(\"$guard\")) | @json" | sort -u)"
           if [ "$listed" -eq "$total" ] && [ -z "$guarded" ]; then echo "No guard files changed."; exit 0; fi
 
-          # gauntlet-ok counts only if it was added after the latest push. The push time is the first
-          # pull_request run made for this commit: a label starts more runs for the same commit (the
-          # gauntlet listens for labels), so the latest run came after the label every time.
+          # gauntlet-ok counts only if it was added after the latest push. The push time is the latest
+          # run of merge-freeze.yml for this commit: that workflow runs on opened, synchronize and
+          # reopened only, never on a label (the gauntlet listens for labels, so its runs can't mark
+          # a push). Any push, force-push back to an older commit or reopen, even of a commit first
+          # pushed to another pull request, makes a new run there, after the label, so it fails
+          # closed (Terminal Launcher's and Lumina's reviews). No run found: not approved.
           approved=no
           if [ "$ACTION" != synchronize ] && printf '%s' "$LABELS" | jq -e 'index("gauntlet-ok")' >/dev/null; then
-            pushed="$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" --jq '.workflow_runs[].created_at' | sort | head -1)"
+            pushed="$(gh api --paginate "repos/$REPO/actions/workflows/merge-freeze.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" --jq '.workflow_runs[].created_at' | sort | tail -1)"
             labeled="$(gh api --paginate "repos/$REPO/issues/$PR/timeline?per_page=100" --jq '.[] | select(.event == "labeled" and .label.name == "gauntlet-ok") | .created_at' | sort | tail -1)"
             echo "Latest push: ${pushed:-unknown}; gauntlet-ok added: ${labeled:-never}"
             if [ -n "$pushed" ] && [ -n "$labeled" ] && [[ "$labeled" > "$pushed" ]]; then approved=yes; fi
