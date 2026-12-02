@@ -6,6 +6,8 @@
 name: merge freeze
 
 on:
+  # Default types only (opened, synchronize, reopened), never labeled: the
+  # Tripwire reads the latest push of a pull request from these runs.
   pull_request:
 
 permissions: {}
