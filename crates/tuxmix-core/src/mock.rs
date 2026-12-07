@@ -327,7 +327,7 @@ impl RmeDevice for MockBabyfacePro {
         // 48V on, a lived-in look; `AUDRA_MOCK_DEMO` still turns it on
         // for the pictures).
         let mut inputs = PROFILE.build_inputs();
-        for (i, ch) in inputs.iter_mut().enumerate() {
+        for ch in inputs.iter_mut() {
             ch.phantom = false;
             // Ranges matching the kernel driver's controls (2026-08-26:
             // AN1/2 mic gain 0-65 dB, AN3/4 instrument 0-9 dB — the
@@ -338,11 +338,10 @@ impl RmeDevice for MockBabyfacePro {
                 _ => None,
             };
             ch.gain = ch.gain_max.map(|_| 0);
-            // The 4 analog inputs have a hardware EQ strip (see
-            // `InputChannel::eq`'s doc comment and `babyface.rs`'s
-            // `eq_strip_name`, same `idx < 4` gate) — every other input
-            // type stays `None`.
-            ch.eq = (i < 4).then(InputEq::default);
+            // AN1 to ADAT 4 have a hardware EQ, as with the driver's "DSP
+            // Block" (`babyface.rs`'s `input_eq_strip` and `EQ_CHANNELS`;
+            // AS 1/2 and ADAT 3/4 now).
+            ch.eq = (ch.id < 8).then(InputEq::default);
             // Inputs start routed nowhere, as after TotalMix's "Reset
             // mix: straight playback" (see `playbacks` below).
             ch.volumes.fill(0.0);
@@ -815,7 +814,7 @@ impl RmeDevice for MockBabyfacePro {
     }
 
     fn can_output_eq(&self, ch: usize) -> bool {
-        self.protocol_features && ch < 6
+        self.protocol_features && ch < 8.min(PROFILE.output_pair_count() * 2)
     }
 
     fn can_source_ms(&self, channel: ChannelId) -> bool {
@@ -947,17 +946,15 @@ impl RmeDevice for MockBabyfacePro {
         Ok(())
     }
 
-    // ── Hardware DSP EQ (mocked: only the 4 analog inputs, same gate
-    // as `babyface.rs`'s `eq_strip_name`) ────────────────────────────
+    // ── Hardware DSP EQ (mocked: AN1 to ADAT 4, as with the driver's
+    // "DSP Block", `babyface.rs`'s `input_eq_strip`) ──────────────────
 
     fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         let inp = self
             .inputs
             .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+            .filter(|c| c.eq.is_some())
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))?;
         inp.eq.get_or_insert_with(InputEq::default).enabled = on;
         Ok(())
     }
@@ -968,24 +965,19 @@ impl RmeDevice for MockBabyfacePro {
         band: usize,
         band_type: EqBandType,
     ) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
         let inp = self
             .inputs
             .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+            .filter(|c| c.eq.is_some())
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))?;
         inp.eq.get_or_insert_with(InputEq::default).bands[band].band_type = band_type;
         Ok(())
     }
 
     fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
@@ -993,15 +985,13 @@ impl RmeDevice for MockBabyfacePro {
         let inp = self
             .inputs
             .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+            .filter(|c| c.eq.is_some())
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))?;
         inp.eq.get_or_insert_with(InputEq::default).bands[band].freq_hz = clamped;
         Ok(())
     }
 
     fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
@@ -1009,15 +999,13 @@ impl RmeDevice for MockBabyfacePro {
         let inp = self
             .inputs
             .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+            .filter(|c| c.eq.is_some())
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))?;
         inp.eq.get_or_insert_with(InputEq::default).bands[band].q = clamped;
         Ok(())
     }
 
     fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
@@ -1025,32 +1013,29 @@ impl RmeDevice for MockBabyfacePro {
         let inp = self
             .inputs
             .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+            .filter(|c| c.eq.is_some())
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))?;
         inp.eq.get_or_insert_with(InputEq::default).bands[band].gain_db = clamped;
         Ok(())
     }
 
     fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         let clamped = freq_hz.min(20_000);
         let inp = self
             .inputs
             .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+            .filter(|c| c.eq.is_some())
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))?;
         inp.eq.get_or_insert_with(InputEq::default).low_cut_freq_hz = clamped;
         Ok(())
     }
 
     fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         let inp = self
             .inputs
             .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+            .filter(|c| c.eq.is_some())
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))?;
         inp.eq
             .get_or_insert_with(InputEq::default)
             .low_cut_slope_db_oct = slope_db_oct;
@@ -1729,13 +1714,18 @@ mod tests {
     }
 
     #[test]
-    fn test_eq_only_on_first_four_inputs() {
+    fn test_eq_on_the_captured_inputs() {
+        // AS 1/2 and ADAT 3/4 too now; ADAT 5-8 wait for a
+        // capture of their channel bytes.
         let mut dev = MockBabyfacePro::open().unwrap();
-        dev.set_eq_enabled(3, true).unwrap();
-        assert!(dev.inputs()[3].eq.unwrap().enabled);
-
-        let err = dev.set_eq_enabled(4, true).unwrap_err();
-        assert!(matches!(err, Error::InvalidChannel(_)));
+        for i in [3, 4, 7] {
+            dev.set_eq_enabled(i, true).unwrap();
+            assert!(dev.inputs()[i].eq.unwrap().enabled);
+        }
+        for i in [8, 11, 12] {
+            let err = dev.set_eq_enabled(i, true).unwrap_err();
+            assert!(matches!(err, Error::InvalidChannel(_)));
+        }
     }
 
     #[test]

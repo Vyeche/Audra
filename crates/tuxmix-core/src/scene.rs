@@ -257,8 +257,15 @@ impl Scene {
             if let (Some(g), Some(max)) = (s.gain, n.gain_max) {
                 s.gain = Some(g.min(max));
             }
-            if let Some(eq) = s.eq.as_mut() {
-                safe_eq(eq);
+            // Whether there is an EQ is the unit's: a scene saved before a
+            // channel had one (AS 1/2 and ADAT before 2026-12-07) sets it off
+            // and flat, so a boost made since doesn't stay on the unit
+            // with no key to see it by (Fable's review); a channel without
+            // one here (an older driver) gets none.
+            match (n.eq, s.eq.as_mut()) {
+                (None, _) => s.eq = None,
+                (Some(_), None) => s.eq = Some(crate::channel::InputEq::default()),
+                (Some(_), Some(eq)) => safe_eq(eq),
             }
             if n.channel_type == crate::channel::ChannelType::Mic {
                 s.phantom = s.phantom && n.phantom;
@@ -482,5 +489,22 @@ mod tests {
         // Our last_json unknown (UI restarted) but disk exists → other.
         save_auto_scene(&theirs).unwrap();
         assert!(auto_scene_written_by_other(None).is_some());
+    }
+
+    /// Fable's review: a scene saved before AS 1/2 had an EQ
+    /// sets it off and flat on a unit that has one, and none where the
+    /// unit has none.
+    #[test]
+    fn a_scene_without_an_eq_switches_it_off() {
+        use crate::channel::InputEq;
+        let mut now = vec![crate::channel::InputChannel::new(4, "AS1", crate::channel::ChannelType::SPDIF, 6); 2];
+        now[0].eq = Some(InputEq { enabled: true, ..Default::default() });
+        now[1].eq = None;
+        let mut saved = now.clone();
+        saved[0].eq = None;
+        saved[1].eq = Some(InputEq { enabled: true, ..Default::default() });
+        Scene::safe_preamps(&mut saved, &now);
+        assert_eq!(saved[0].eq, Some(InputEq::default()), "off and flat");
+        assert_eq!(saved[1].eq, None, "none where the unit has none");
     }
 }

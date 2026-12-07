@@ -699,6 +699,9 @@ pub trait RmeDevice {
             }
             self.align_pair(ChannelId::Input(pair * 2), ChannelId::Input(pair * 2 + 1))?;
             self.align_pair_preamp(pair)?;
+            // The link is made either way; an EQ write that fails is
+            // retried by the next change or resync.
+            let _ = self.align_pair_eq(pair);
         }
         Ok(())
     }
@@ -1221,6 +1224,37 @@ pub trait RmeDevice {
         Err(Error::InvalidChannel(
             "EQ is not supported on this backend".into(),
         ))
+    }
+
+    /// Sets input `idx`'s whole EQ at once: a linked pair's right channel
+    /// takes the left's this way. By default one setter at a
+    /// time; a backend that sends the EQ as one message overrides it.
+    fn set_input_eq(&mut self, idx: usize, eq: crate::channel::InputEq) -> Result<(), Error> {
+        self.set_eq_enabled(idx, eq.enabled)?;
+        for (b, band) in eq.bands.iter().enumerate() {
+            self.set_eq_band_type(idx, b, band.band_type)?;
+            self.set_eq_band_freq(idx, b, band.freq_hz)?;
+            self.set_eq_band_q(idx, b, band.q)?;
+            self.set_eq_band_gain(idx, b, band.gain_db)?;
+        }
+        self.set_eq_low_cut_freq(idx, eq.low_cut_freq_hz)?;
+        self.set_eq_low_cut_slope(idx, eq.low_cut_slope_db_oct)
+    }
+
+    /// A linked input pair's right channel takes the left's whole EQ, where
+    /// both have one and they differ: the strip shows and edits the left,
+    /// so a right side left as it was (edited while split, or before the
+    /// pair's EQ followed it) would play a boost nobody sees
+    /// (Opus's and Fable's reviews).
+    fn align_pair_eq(&mut self, pair: usize) -> Result<(), Error> {
+        let (l, r) = (pair * 2, pair * 2 + 1);
+        let (Some(Some(le)), Some(Some(re))) = (self.inputs().get(l).map(|c| c.eq), self.inputs().get(r).map(|c| c.eq)) else {
+            return Ok(());
+        };
+        if le != re {
+            self.set_input_eq(r, le)?;
+        }
+        Ok(())
     }
 
     /// Set input sensitivity (+4dBu / -10dBV). Errors if the input

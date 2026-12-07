@@ -63,7 +63,13 @@ pub struct Voice {
 pub fn tick(state: &mut TuxMix) {
     // One panel, the same one every tick, should two be open (a set has no
     // order of its own).
-    let open = state.flyout_open.iter().filter(|(_, k)| *k == FlyoutKind::Eq).map(|(c, _)| *c).min_by_key(|c| format!("{c:?}"));
+    // Room EQ's page shows what plays to Main the same way,
+    // when no EQ panel is open.
+    // The page first: it sits over the strips, so a panel left open under
+    // it can't be used meanwhile (both reviews: it took the picture away).
+    let open = state.show_room_eq.then(|| ChannelId::Output(crate::room_eq::main_left(state))).or_else(|| {
+        state.flyout_open.iter().filter(|(_, k)| *k == FlyoutKind::Eq).map(|(c, _)| *c).min_by_key(|c| format!("{c:?}"))
+    });
     let got = match open {
         Some(ChannelId::Input(i)) => {
             state.playback_tap.scope_channels(&[]);
@@ -75,7 +81,16 @@ pub fn tick(state: &mut TuxMix) {
             let pair = crate::dynamics_panel::out_pair_of(state, o);
             state.playback_tap.scope_channels(&pair);
             let (samples, rate) = state.playback_tap.scope_recent();
-            (!samples.is_empty() && rate > 0).then_some((samples, rate))
+            if (samples.is_empty() || rate == 0) && state.device.is_mock() && state.show_room_eq && o == crate::room_eq::main_left(state) {
+                // The simulation plays nothing: a voice-like sound, so the
+                // page's picture can be seen moving.
+                // A short wrap: f32 seconds times 48,000 lost precision
+                // past a few hundred (Opus's review).
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| (d.as_secs_f64() % 10.0) as f32);
+                Some((mock_voice(0.3, crate::spectrum::FFT_N, t), 48_000))
+            } else {
+                (!samples.is_empty() && rate > 0).then_some((samples, rate))
+            }
         }
         _ => {
             let _ = state.device.input_scope(&[]);

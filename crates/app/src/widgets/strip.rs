@@ -1768,10 +1768,13 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                         ..container::Style::default()
                     }),
                 )
-                .on_press(Message::ToggleFlyout(cid, FlyoutKind::Settings))
+                // Opens the panel with its gain row ringed, so it's clear why
+                // it opened (the owner: "unexpected that it opens
+                // the tool drawer").
+                .on_press(Message::OpenGain(cid))
                 // A pointing hand: it opens something.
                 .interaction(mouse::Interaction::Pointer),
-                "Preamp gain: click for the gain knob",
+                "Preamp gain: click for its knob (then \u{2190} \u{2192} change it a dB at a time)",
                 scale,
             ));
         }

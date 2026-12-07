@@ -146,7 +146,7 @@ impl DeviceHandle {
                     return None;
                 }
                 let level = inputs.iter().map(|&i| d.input_meter(i)).fold(0.0f32, f32::max);
-                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| (d.as_secs_f64() % 1000.0) as f32);
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| (d.as_secs_f64() % 10.0) as f32);
                 Some((crate::live_spectrum::mock_voice(level, crate::spectrum::FFT_N, t), 48_000))
             }
             DeviceHandle::Usb(_) => None,
@@ -430,7 +430,9 @@ impl RmeDevice for DeviceHandle {
         if idx >= OUT_EQ {
             return self.edit_output_eq(idx - OUT_EQ, |e| e.enabled = on);
         }
-        delegate!(self, set_eq_enabled(idx, on))
+        let i = idx;
+        delegate!(self, set_eq_enabled(i, on))?;
+        self.follow_input_eq(idx)
     }
     fn set_eq_band_type(
         &mut self,
@@ -441,7 +443,9 @@ impl RmeDevice for DeviceHandle {
         if idx >= OUT_EQ {
             return self.edit_output_eq(idx - OUT_EQ, |e| e.bands[band.min(2)].band_type = band_type);
         }
-        delegate!(self, set_eq_band_type(idx, band, band_type))
+        let i = idx;
+        delegate!(self, set_eq_band_type(i, band, band_type))?;
+        self.follow_input_eq(idx)
     }
     fn set_eq_band_freq(
         &mut self,
@@ -452,13 +456,17 @@ impl RmeDevice for DeviceHandle {
         if idx >= OUT_EQ {
             return self.edit_output_eq(idx - OUT_EQ, |e| e.bands[band.min(2)].freq_hz = freq_hz.min(20_000));
         }
-        delegate!(self, set_eq_band_freq(idx, band, freq_hz))
+        let i = idx;
+        delegate!(self, set_eq_band_freq(i, band, freq_hz))?;
+        self.follow_input_eq(idx)
     }
     fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), tuxmix_core::Error> {
         if idx >= OUT_EQ {
             return self.edit_output_eq(idx - OUT_EQ, |e| e.bands[band.min(2)].q = q.clamp(0.05, 10.0));
         }
-        delegate!(self, set_eq_band_q(idx, band, q))
+        let i = idx;
+        delegate!(self, set_eq_band_q(i, band, q))?;
+        self.follow_input_eq(idx)
     }
     fn set_eq_band_gain(
         &mut self,
@@ -469,13 +477,17 @@ impl RmeDevice for DeviceHandle {
         if idx >= OUT_EQ {
             return self.edit_output_eq(idx - OUT_EQ, |e| e.bands[band.min(2)].gain_db = gain_db.clamp(-24.0, 24.0));
         }
-        delegate!(self, set_eq_band_gain(idx, band, gain_db))
+        let i = idx;
+        delegate!(self, set_eq_band_gain(i, band, gain_db))?;
+        self.follow_input_eq(idx)
     }
     fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), tuxmix_core::Error> {
         if idx >= OUT_EQ {
             return self.edit_output_eq(idx - OUT_EQ, |e| e.low_cut_freq_hz = freq_hz.min(20_000));
         }
-        delegate!(self, set_eq_low_cut_freq(idx, freq_hz))
+        let i = idx;
+        delegate!(self, set_eq_low_cut_freq(i, freq_hz))?;
+        self.follow_input_eq(idx)
     }
     fn set_eq_low_cut_slope(
         &mut self,
@@ -485,7 +497,9 @@ impl RmeDevice for DeviceHandle {
         if idx >= OUT_EQ {
             return self.edit_output_eq(idx - OUT_EQ, |e| e.low_cut_slope_db_oct = slope_db_oct);
         }
-        delegate!(self, set_eq_low_cut_slope(idx, slope_db_oct))
+        let i = idx;
+        delegate!(self, set_eq_low_cut_slope(i, slope_db_oct))?;
+        self.follow_input_eq(idx)
     }
     fn can_output_eq(&self, ch: usize) -> bool {
         delegate!(self, can_output_eq(ch))
@@ -745,7 +759,12 @@ impl DeviceHandle {
     pub fn has_playback_meters(&self) -> bool {
         matches!(self, DeviceHandle::Mock(_))
     }
-    pub fn is_mock(&self) -> bool {
+    /// Whether Audra sends the EQ itself (the driver's "DSP Block"), which
+    /// Main's EQ shows.
+    pub fn has_dsp_block_eq(&self) -> bool {
+        self.can_output_eq(0)
+    }
+        pub fn is_mock(&self) -> bool {
         matches!(self, DeviceHandle::Mock(_))
     }
     /// Whether the sound server, not this app, sets the card's sample rate
@@ -796,6 +815,26 @@ impl DeviceHandle {
             return self.can_output_eq(ch).then(|| self.settings().output_eq_of(ch).unwrap_or_else(flat_output_eq));
         }
         self.inputs().get(idx).and_then(|c| c.eq)
+    }
+
+    /// After an EQ change on input `idx`: the other channel of a linked
+    /// pair takes its whole EQ, as TotalMix sends a stereo input's EQ to
+    /// both (cap_eq7: AS 1/2 and ADAT 3/4 got the same message on both
+    /// channels at every change). The whole EQ, not the one
+    /// setting, so a side that differed can't keep a boost the strip
+    /// doesn't show (Opus's and Fable's reviews).
+    fn follow_input_eq(&mut self, idx: usize) -> Result<(), tuxmix_core::Error> {
+        let partner = idx ^ 1;
+        if !tuxmix_core::device::plays_as_stereo_pair(self, ChannelId::Input(idx)) {
+            return Ok(());
+        }
+        let (Some(Some(eq)), Some(Some(other))) = (self.inputs().get(idx).map(|c| c.eq), self.inputs().get(partner).map(|c| c.eq)) else {
+            return Ok(());
+        };
+        if eq == other {
+            return Ok(());
+        }
+        delegate!(self, set_input_eq(partner, eq))
     }
 
     /// Changes output channel `ch`'s EQ, on both channels of a linked pair
@@ -1333,6 +1372,10 @@ pub enum Message {
     FigureAddPicked(Option<std::path::PathBuf>),
     /// The figures folder in the file manager.
     FiguresOpen,
+    /// A strip's gain readout pressed: its Settings panel open with the
+    /// gain row ringed (keyboard focus on it), so the panel says why it
+    /// opened.
+    OpenGain(ChannelId),
     /// How to make a figure (docs/figures/README.md), in the browser.
     FiguresGuide,
     /// Bolt the robot, the built-in example, added and shown.
@@ -2302,6 +2345,10 @@ pub struct TuxMix {
     pub show_room_eq: bool,
     pub room_eq_sides: crate::room_eq::Sides,
     pub room_eq_band: usize,
+    /// Room EQ's bands as they were before the first preset since the page
+    /// opened, so "Back to what I had" can return them (Fable's review: a
+    /// preset wiped hand-tuned bands, and Room EQ isn't in Undo).
+    pub room_eq_before_preset: Option<audra_fx::room_eq::RoomEqParams>,
     pub room_eq_off_armed: Option<Instant>,
     /// A MIDI controller's or a Mackie surface's message is being handled:
     /// its fader moves take the gentle way (`set_level_gently`), as OSC's
@@ -2361,6 +2408,9 @@ pub struct TuxMix {
     pub row_scroll: [f32; 3],
     /// The scroll location markers, two per row (manual 21.5.4).
     pub scroll_marks: [[Option<f32>; 2]; 3],
+    /// The strip at the left edge of each marker's spot, so the marker can
+    /// say where it goes (two bare numbers said nothing).
+    pub scroll_mark_strips: [[Option<ChannelId>; 2]; 3],
     /// The colour theme: an index into `theme::themes()` (0 is Audra's).
     pub theme: usize,
     /// The theme by time of day (`themetime`).
@@ -3343,6 +3393,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         show_room_eq: false,
         room_eq_sides: crate::room_eq::Sides::Both,
         room_eq_band: 0,
+        room_eq_before_preset: None,
         room_eq_off_armed: None,
         from_remote: false,
         floor_anim: None,
@@ -3363,6 +3414,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         over_samples: 1,
         row_scroll: [0.0; 3],
         scroll_marks: [[None; 2]; 3],
+        scroll_mark_strips: [[None; 2]; 3],
         key_commands: crate::keycommands::defaults(),
         free_routing: false,
         strip_routes: HashMap::new(),
@@ -4978,6 +5030,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         over_samples: (state.over_samples != 1).then_some(state.over_samples),
         rms_plus3: state.rms_plus3.then_some(true),
         scroll_marks: (state.scroll_marks != [[None; 2]; 3]).then_some(state.scroll_marks),
+        scroll_mark_strips: (state.scroll_mark_strips != [[None; 2]; 3]).then_some(state.scroll_mark_strips),
         key_commands: (state.key_commands != crate::keycommands::defaults()).then_some(state.key_commands),
         free_routing: state.free_routing.then_some(true),
         midi_enabled: state.midi_enabled.then_some(true),
@@ -5250,6 +5303,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
     state.over_samples = prefs.over_samples.unwrap_or(1).clamp(1, 10);
     state.rms_plus3 = prefs.rms_plus3.unwrap_or(false);
     state.scroll_marks = prefs.scroll_marks.unwrap_or([[None; 2]; 3]);
+    state.scroll_mark_strips = prefs.scroll_mark_strips.unwrap_or([[None; 2]; 3]);
     state.snapshot_names = std::array::from_fn(|i| prefs.snapshot_names.get(i).cloned().flatten());
     state.snapshot_fx = std::array::from_fn(|i| prefs.snapshot_fx.get(i).copied().flatten());
     state.fun_snapshot_seeded = prefs.fun_snapshot_seeded;
@@ -6819,6 +6873,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::RangeCleared(_)
             | Message::ToggleCollapse(_)
             | Message::ToggleFlyout(..)
+            | Message::OpenGain(_)
             | Message::CollapseTick
             | Message::FxPreview
             | Message::SaveNow
@@ -8266,7 +8321,12 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::StoreScrollMark(row, k) => {
             if row < 3 && k < 2 {
                 state.scroll_marks[row][k] = Some(state.row_scroll[row]);
-                state.notice = Some((format!("Marker {n} remembers this spot: click {n} to come back here, right-click it to move it.", n = k + 1), Instant::now()));
+                // The strip at the row's left edge, as last drawn: the
+                // marker's name.
+                let at = leftmost_strip(row);
+                state.scroll_mark_strips[row][k] = at;
+                let place = at.map_or_else(|| "this spot".to_string(), |c| strip_display_name(state, c));
+                state.notice = Some((format!("Marked {place}: click the mark to come back here; right-click it to move it."), Instant::now()));
             }
         }
         Message::ScrollRowTo(row, to) => {
@@ -8734,7 +8794,9 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
                 async {
                     rfd::AsyncFileDialog::new()
                         .set_title("Import EQ preset")
+                        .add_filter("EQ preset (Audra or TotalMix)", &[crate::eq_presets::FILE_EXT, crate::eq_presets::TMEQ_EXT])
                         .add_filter("Audra EQ preset", &[crate::eq_presets::FILE_EXT])
+                        .add_filter("TotalMix EQ preset", &[crate::eq_presets::TMEQ_EXT])
                         .pick_file()
                         .await
                         .map(|f| f.path().to_path_buf())
@@ -8745,8 +8807,9 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::EqPresetImportFrom(idx, Some(path)) => match crate::eq_presets::read_file(&path) {
             Ok(preset) => {
                 apply_eq_preset(state, idx, &preset);
-                // Ready to keep in a slot under its own name.
-                state.eq_preset_name = preset.name;
+                // Ready to keep in a slot under its own name (a file's
+                // name can be long: held to the name field's limit).
+                state.eq_preset_name = capped_name(preset.name);
             }
             Err(e) => {
                 let text = format!("Could not import {}: {e}", path.display());
@@ -9088,6 +9151,20 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             } else {
                 set_collapsed(state, cid, target);
             }
+        }
+        Message::OpenGain(cid) => {
+            if !state.flyout_open.contains(&(cid, strip::FlyoutKind::Settings)) {
+                state.fx_opened.remove(&cid);
+                PANEL_OFFSET.with(|c| c.set(0.0));
+                PANEL_CONTENT_H.with(|c| c.set(0.0));
+                open_flyout(state, cid, strip::FlyoutKind::Settings);
+            }
+            state.focused_strip = Some(cid);
+            state.key_focus = Some(crate::keyfocus::KeyFocus::Panel(crate::keyfocus::PanelItem::Gain));
+            // The ringed row in sight: on a short or zoomed window it opened
+            // below the fold, and ← → changed a gain nobody could see
+            // (Fable's review).
+            return panel_scroll_to_focus(state);
         }
         Message::ToggleFlyout(cid, kind) => {
             // Opened or closed by its own key: no longer the FX key's.
@@ -10230,6 +10307,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::RoomEq(m) => crate::room_eq::update(state, m),
         Message::ToggleRoomEq => {
             state.show_room_eq = !state.show_room_eq;
+            state.room_eq_before_preset = None;
             state.show_settings = false;
             state.show_device_panel = false;
             state.show_workspaces = false;
@@ -17344,9 +17422,52 @@ fn responsive_row<'a>(
     }
 }
 
+/// The strip drawn furthest left in strip row `row` (0 the inputs, 1 the
+/// playback, 2 the outputs) in the newest frame, by its drawn box
+/// (`widgets::overhang::spots`).
+fn leftmost_strip(row: usize) -> Option<ChannelId> {
+    let range = (row as u32 * 1000)..(row as u32 * 1000 + 1000);
+    let spots: Vec<(u32, iced::Rectangle)> = crate::widgets::overhang::spots().into_iter().filter(|(k, _)| range.contains(k)).collect();
+    // At least half a strip in sight: one nearly scrolled away isn't
+    // where the row stands (Fable's review).
+    let full = spots.iter().map(|(_, r)| r.width).fold(0.0f32, f32::max);
+    spots
+        .into_iter()
+        .filter(|(_, r)| r.width >= 0.5 * full && r.width > 8.0)
+        .min_by(|a, b| a.1.x.total_cmp(&b.1.x))
+        .map(|(k, _)| match row {
+            0 => ChannelId::Input(k as usize),
+            1 => ChannelId::Playback((k - 1000) as usize),
+            _ => ChannelId::Output((k - 2000) as usize),
+        })
+}
+
+/// A scroll mark's label: "+ Mark" when empty, "→ NAME" (the strip it
+/// goes back to, at most 10 letters with "…"; the tip has it whole) when
+/// stored. Its width is counted in `markers_w`.
+fn mark_label(state: &TuxMix, row: usize, k: usize) -> String {
+    if state.scroll_marks[row][k].is_none() {
+        return "+ Mark".to_string();
+    }
+    match state.scroll_mark_strips[row][k].map(|c| strip_display_name(state, c)) {
+        Some(n) if n.chars().count() > 10 => format!("\u{2192} {}\u{2026}", n.chars().take(9).collect::<String>()),
+        Some(n) => format!("\u{2192} {n}"),
+        None => format!("\u{2192} Mark {}", k + 1),
+    }
+}
+
+/// The width the scroll markers take at the end of row `row`'s heading
+/// (before scale), so the heading's words make room for them (Fable's
+/// review: a fixed width let longer labels cross the heading).
+fn markers_w(state: &TuxMix, row: usize) -> f32 {
+    let label = |k: usize| mark_label(state, row, k).chars().count() as f32 * 7.2 + 2.0 * theme::SPACE_SM;
+    2.0 * 22.0 + label(0) + label(1) + 3.0 * theme::SPACE_SM + theme::SPACE_LG
+}
+
 /// Scroll Location Markers (manual 21.5.4), for a row wider than the
-/// window: to the first strip, markers 1 and 2 (right-click stores where
-/// the row is now, a click goes back there), to the last strip.
+/// window: to the first strip, two marks, to the last strip. An empty
+/// mark reads "+ Mark"; a stored one names the strip it goes back to
+/// (the bare "1" and "2" didn't say what they were for).
 fn scroll_markers(state: &TuxMix, row: usize, scale: f32) -> Element<'_, Message> {
     let size = 22.0 * scale;
     let end = |to_end: bool| {
@@ -17363,14 +17484,17 @@ fn scroll_markers(state: &TuxMix, row: usize, scale: f32) -> Element<'_, Message
     };
     let mark = |k: usize| {
         let stored = state.scroll_marks[row][k].is_some();
-        let label = if k == 0 { "1" } else { "2" };
-        crate::widgets::strip::hint(
+        let name = state.scroll_mark_strips[row][k].map(|c| strip_display_name(state, c));
+        let label = mark_label(state, row, k);
+        let tip = match (stored, &name) {
+            (false, _) => "Mark this spot in the row: click, then click the mark later to come back".to_string(),
+            (true, Some(n)) => format!("Click: back to {n}. Right-click: move this mark to where the row is now"),
+            (true, None) => "Click: come back here. Right-click: move this mark to where the row is now".to_string(),
+        };
+        crate::widgets::strip::hint_text(
             iced::widget::mouse_area(
-                // Stored, its digit in the semi-bold: three pixels wide on
-                // the lit face it read 4.45 (critique #92 B).
-                iced::widget::button(text(label).font(if stored { theme::SANS_SEMI } else { theme::SANS }).size(theme::TEXT_SM * scale).center())
-                    .padding(0)
-                    .width(Length::Fixed(size))
+                iced::widget::button(text(label).font(if stored { theme::SANS_SEMI } else { theme::SANS }).size(theme::TEXT_SM * scale).center().wrapping(iced::advanced::text::Wrapping::None))
+                    .padding([0.0, theme::SPACE_SM * scale])
                     .height(Length::Fixed(size))
                     .style(theme::toggle_button(stored, theme::accent()))
                     // An empty marker stores on a plain click: greyed until a
@@ -17379,11 +17503,7 @@ fn scroll_markers(state: &TuxMix, row: usize, scale: f32) -> Element<'_, Message
                     .on_press(if stored { Message::ScrollRowTo(row, ScrollTo::Mark(k)) } else { Message::StoreScrollMark(row, k) }),
             )
             .on_right_press(Message::StoreScrollMark(row, k)),
-            if stored {
-                "Click: come back here. Right-click: move it to where the row is now"
-            } else {
-                "Click to remember where the row is now, and click again later to come back"
-            },
+            tip,
             scale,
         )
     };
@@ -17443,9 +17563,6 @@ fn with_hidden_chip(head: Element<'_, Message>, hidden: usize, scale: f32) -> El
 /// Width of the "n hidden" chip and its gap, so the guide words make room.
 const HIDDEN_CHIP_W: f32 = 80.0 + theme::SPACE_LG;
 
-/// Width the scroll markers take in a row head, so the guide words make
-/// room for them.
-const MARKERS_W: f32 = 4.0 * 22.0 + 3.0 * theme::SPACE_SM + theme::SPACE_LG;
 
 /// A strip's open panel floated over its row (`row`, `row_w` wide): beside
 /// the strip at `left` (`strip_w` wide), to its right, or to its left when
@@ -18575,14 +18692,14 @@ fn settings_popover<'a>(
     if !(p.has_eq && p.protocol_features) && !out_eq && !matches!(cid, ChannelId::Playback(_)) {
         col = col.push(
             container(
-                text(if p.protocol_features && matches!(cid, ChannelId::Output(_)) {
-                    if state.device.can_output_eq(0) {
-                        "No EQ here: the unit's output EQ covers Main, Phones and AS1/2"
-                    } else {
-                        "No EQ here yet: update the Babyface driver to get it"
-                    }
+                // With the driver's "DSP Block" AN1 to ADAT 4 and the outputs
+                // to ADAT 4 have one; ADAT 5-8 wait for a capture.
+                text(if matches!(state.device, DeviceHandle::Usb(_)) {
+                    "No EQ here on the direct USB connection"
+                } else if p.protocol_features && !state.device.has_dsp_block_eq() {
+                    "No EQ here yet: update the Babyface driver to get it"
                 } else if p.protocol_features {
-                    "No EQ here yet: the Linux driver has EQ on AN1 to AN4 only"
+                    "No EQ here yet: ADAT 5 to 8 wait for a TotalMix capture"
                 } else {
                     "No EQ: it needs the Babyface in its RME mode, not class compliant"
                 })
@@ -20740,7 +20857,7 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
                                 "Hardware inputs",
                                 &inputs_guides,
                                 available_width
-                                    - if input_width > available_width { MARKERS_W * scale } else { 0.0 }
+                                    - if input_width > available_width { markers_w(state, 0) * scale } else { 0.0 }
                                     - chip_w[0],
                                 open_mark,
                                 toggle(0),
@@ -20772,7 +20889,7 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
                                 "Software playback",
                                 &pb_guides,
                                 available_width
-                                    - if pb_width > available_width { MARKERS_W * scale } else { 0.0 }
+                                    - if pb_width > available_width { markers_w(state, 1) * scale } else { 0.0 }
                                     - chip_w[1],
                                 open_mark,
                                 toggle(1),
@@ -20820,7 +20937,7 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
             floor_head(
                 "Hardware outputs",
                 &out_guides,
-                outputs_w - if out_overflows { MARKERS_W * scale } else { 0.0 } - chip_w[2],
+                outputs_w - if out_overflows { markers_w(state, 2) * scale } else { 0.0 } - chip_w[2],
                 open_mark,
                 toggle(2),
                 scale,
@@ -21849,6 +21966,20 @@ mod tests {
     /// (it is the loudest fact about the connection, even when the mock
     /// imitates a class-compliant card). The two real words only exist
     /// on real hardware, where they were verified live.
+    /// The gain readout opens the strip's panel with the gain row ringed,
+    /// and a second press keeps it open.
+    #[test]
+    fn the_gain_number_opens_the_panel_on_the_gain_row() {
+        let mut state = new(true, None, None);
+        let an1 = ChannelId::Input(0);
+        let _ = update(&mut state, Message::OpenGain(an1));
+        assert!(state.flyout_open.contains(&(an1, strip::FlyoutKind::Settings)));
+        assert!(crate::keyfocus::panel_focused(&state, an1, crate::keyfocus::PanelItem::Gain));
+        assert!(!is_undoable(&Message::OpenGain(an1)));
+        let _ = update(&mut state, Message::OpenGain(an1));
+        assert!(state.flyout_open.contains(&(an1, strip::FlyoutKind::Settings)), "a second press doesn't close it");
+    }
+
     #[test]
     fn device_state_reports_the_personality_and_a_disconnect() {
         let mut state = new(true, None, None);
@@ -22605,6 +22736,36 @@ mod tests {
         let _ = update(&mut state, Message::EqPresetImportFrom(1, Some(junk)));
         assert!(state.notice.as_ref().unwrap().0.contains("not an Audra EQ preset"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_totalmix_eq_file_imports_without_switching_anything_on() {
+        let dir = std::env::temp_dir().join(format!("audra-tmeq-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("TM vocal.tmeq");
+        // TotalMix's eq-known export, on one line.
+        std::fs::write(&path, concat!(
+            "<Preset><Equalizer><Params>",
+            "<val e=\"LC Grade\" v=\"3.00,\"/><val e=\"LC Freq\" v=\"20.00,\"/>",
+            "<val e=\"Band1 Freq\" v=\"100.00,\"/><val e=\"Band1 Q\" v=\"1.20,\"/><val e=\"Band1 Gain\" v=\"5.00,\"/>",
+            "<val e=\"Band2 Freq\" v=\"1000.00,\"/><val e=\"Band2 Q\" v=\"1.00,\"/><val e=\"Band2 Gain\" v=\"0.00,\"/>",
+            "<val e=\"Band3 Freq\" v=\"5000.00,\"/><val e=\"Band3 Q\" v=\"1.20,\"/><val e=\"Band3 Gain\" v=\"5.00,\"/>",
+            "<val e=\"Band1 Type\" v=\"1.00,\"/><val e=\"Band3 Type\" v=\"1.00,\"/>",
+            "</Params></Equalizer></Preset>",
+        )).unwrap();
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::EqLowCutFreq(1, 0));
+        let before = state.device.inputs()[1].eq.unwrap();
+        assert!(!before.enabled && before.low_cut_freq_hz == 0, "starts off");
+        let _ = update(&mut state, Message::EqPresetImportFrom(1, Some(path)));
+        let eq = state.device.inputs()[1].eq.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((eq.bands[0].band_type, eq.bands[0].gain_db), (tuxmix_core::channel::EqBandType::LowShelf, 5.0));
+        assert_eq!((eq.bands[2].band_type, eq.bands[2].freq_hz), (tuxmix_core::channel::EqBandType::HighShelf, 5000));
+        assert_eq!(eq.low_cut_slope_db_oct, 24);
+        assert!(!eq.enabled, "the EQ stays off");
+        assert_eq!(eq.low_cut_freq_hz, 0, "the low cut stays off");
+        assert_eq!(state.eq_preset_name, "TM vocal");
     }
 
     #[test]
@@ -24054,6 +24215,47 @@ mod tests {
         assert!(crate::keyfocus::panel_items(&state, ChannelId::Input(4)).contains(&PanelItem::FxSend));
     }
 
+    /// AS 1/2 and the ADAT inputs have an EQ, and a linked
+    /// pair's EQ goes to both of its channels, as TotalMix sends it.
+    #[test]
+    fn as_and_adat_inputs_have_an_eq_on_both_channels_of_the_pair() {
+        let mut state = new(true, None, None);
+        state.view = super::View::Mixer;
+        for i in [4, 6] {
+            let p = super::strip_params(&state, ChannelId::Input(i), state.sel_out);
+            assert!(p.has_eq && p.protocol_features, "input {i}'s EQ key");
+        }
+        // ADAT 5-8's channel bytes were never captured: no key.
+        for i in [8, 10] {
+            assert!(!super::strip_params(&state, ChannelId::Input(i), state.sel_out).has_eq, "input {i}");
+        }
+        let _ = state.device.set_input_pair_linked(2, true);
+        let _ = update(&mut state, Message::EqEnabled(4, true));
+        let _ = update(&mut state, Message::EqBandGain(4, 0, 6.0));
+        for i in [4, 5] {
+            let eq = state.device.eq_of(i).expect("an EQ");
+            assert!(eq.enabled && (eq.bands[0].gain_db - 6.0).abs() < 0.01, "AS {}: {eq:?}", i - 3);
+        }
+        // Split, a channel's EQ is its own.
+        let _ = state.device.set_input_pair_linked(2, false);
+        let _ = update(&mut state, Message::EqBandGain(4, 0, 3.0));
+        assert!((state.device.eq_of(4).unwrap().bands[0].gain_db - 3.0).abs() < 0.01);
+        assert!((state.device.eq_of(5).unwrap().bands[0].gain_db - 6.0).abs() < 0.01, "AS 2 kept its own");
+        // A boost made on AS 2 alone while split: linked again, AS 2 takes
+        // AS 1's whole EQ, nothing left that the strip doesn't show.
+        let _ = state.device.set_eq_band_gain(5, 2, 12.0);
+        let _ = state.device.set_input_pair_linked(2, true);
+        assert_eq!(state.device.eq_of(5), state.device.eq_of(4));
+        // IN3/4, linked by default, with sides that differ (as a mix made
+        // before the EQ followed the pair): one change brings the whole EQ.
+        let _ = state.device.set_input_pair_linked(1, false);
+        let _ = state.device.set_eq_band_gain(3, 1, -9.0);
+        let _ = state.device.set_input_pair_linked(1, true);
+        let _ = state.device.set_eq_band_gain(3, 1, -9.0);
+        let _ = update(&mut state, Message::EqBandGain(2, 0, 2.0));
+        assert_eq!(state.device.eq_of(3), state.device.eq_of(2), "IN4 as IN3");
+    }
+
     #[test]
     fn an_output_eq_rides_the_eq_panel_on_both_sides_of_its_pair() {
         use crate::keyfocus::PanelItem;
@@ -24061,7 +24263,7 @@ mod tests {
         state.view = super::View::Mixer;
         let phones = ChannelId::Output(2);
         let idx = super::OUT_EQ + 2;
-        assert!(state.device.can_output_eq(2) && !state.device.can_output_eq(6), "Main, Phones, AS only");
+        assert!(state.device.can_output_eq(2) && state.device.can_output_eq(7) && !state.device.can_output_eq(8), "to ADAT 4 out; ADAT 5-8 wait for a capture");
         assert!(crate::keyfocus::panel_items(&state, phones).contains(&PanelItem::Eq));
         let flat = state.device.eq_of(idx).expect("an EQ to show");
         assert!(!flat.enabled && !flat.low_cut_on());
