@@ -816,7 +816,7 @@ pub(crate) fn holds(state: &TuxMix, pair: usize) -> bool {
     overridden_pairs(state).contains(&pair)
 }
 
-fn overridden_pairs(state: &TuxMix) -> Vec<usize> {
+pub(crate) fn overridden_pairs(state: &TuxMix) -> Vec<usize> {
     let cr = &state.control_room;
     let mut pairs = Vec::new();
     if cr.cue.is_some() {
@@ -919,7 +919,13 @@ pub fn heard_side_levels(state: &TuxMix) -> (SideLevels, SideLevels) {
     let overridden = overridden_pairs(state);
     // A playback pair's channel plays its own side under the pair's
     // balance; an optical input pair's channel its own side as it is.
-    let sides = |mono: bool, ch: ChannelId, id: usize, (level, pan): (f32, i8)| -> [f32; 2] {
+    // A split stereo channel at a place plays both sides by constant power
+    // (`RmeDevice::split_place`), as a mono input at that pan.
+    let sides = |mono: bool, ch: ChannelId, id: usize, (level, pan): (f32, i8), place: Option<i8>| -> [f32; 2] {
+        if let Some(p) = place {
+            let (l, r) = tuxmix_core::channel::pan_split_power(level, p);
+            return [l, r];
+        }
         let own = match ch {
             ChannelId::Playback(_) => tuxmix_core::channel::balance_side(id, level, pan),
             _ => level,
@@ -938,7 +944,7 @@ pub fn heard_side_levels(state: &TuxMix) -> (SideLevels, SideLevels) {
             .enumerate()
             .map(|(pair, lr)| {
                 if overridden.contains(&pair) {
-                    sides(mono, ch, id, composed(state, ch, pair))
+                    sides(mono, ch, id, composed(state, ch, pair), composed_place(state, ch, pair))
                 } else if mute {
                     [0.0, 0.0]
                 } else {
@@ -952,7 +958,19 @@ pub fn heard_side_levels(state: &TuxMix) -> (SideLevels, SideLevels) {
         .inputs()
         .iter()
         .enumerate()
-        .map(|(i, c)| heard(ChannelId::Input(i), c.is_mono(), c.id, c.mute, c.side_levels()))
+        .map(|(i, c)| {
+            let ch = ChannelId::Input(i);
+            let own = c
+                .side_levels()
+                .into_iter()
+                .enumerate()
+                .map(|(pair, lr)| match state.device.split_place(ch, pair) {
+                    Some(_) => sides(false, ch, c.id, (c.volumes.get(pair).copied().unwrap_or(0.0), 0), state.device.split_place(ch, pair)),
+                    None => lr,
+                })
+                .collect();
+            heard(ch, c.is_mono(), c.id, c.mute, own)
+        })
         .collect();
     let playbacks = state
         .device
@@ -961,12 +979,48 @@ pub fn heard_side_levels(state: &TuxMix) -> (SideLevels, SideLevels) {
         .enumerate()
         .map(|(i, c)| {
             let own = (0..c.volumes.len())
-                .map(|pair| sides(false, ChannelId::Playback(i), c.id, (c.volumes[pair], state.device.playback_balance(i, pair))))
+                .map(|pair| {
+                    let ch = ChannelId::Playback(i);
+                    sides(false, ch, c.id, (c.volumes[pair], state.device.playback_balance(i, pair)), state.device.split_place(ch, pair))
+                })
                 .collect();
             heard(ChannelId::Playback(i), false, c.id, c.mute, own)
         })
         .collect();
     (inputs, playbacks)
+}
+
+/// Where split stereo channel `ch` plays in `target` as composed: its place
+/// in the mix `target` plays (`from` in [`composed`]: the cued mix on the
+/// Cue target, Main's on Speaker B), or none where the override plays it
+/// on its own side (External Input, PFL) or not at all.
+pub(crate) fn composed_place(state: &TuxMix, ch: ChannelId, target: usize) -> Option<i8> {
+    if !state.device.can_split_place(ch) {
+        return None;
+    }
+    let cr = &state.control_room;
+    let assign = cr.assign;
+    let monitor = monitor_pair(state);
+    if target == monitor && cr.ext_in {
+        return None;
+    }
+    let mut own = target;
+    if let Some(b) = assign.main_b {
+        if target == assign.main || target == b {
+            if target != monitor {
+                return None;
+            }
+            own = assign.main;
+        }
+    }
+    if !cr.pfl.is_empty() && target == cue_target(state) {
+        return None;
+    }
+    let from = match cr.cue {
+        Some(cued) if target == cue_target(state) => cued,
+        _ => own,
+    };
+    state.device.split_place(ch, from)
 }
 
 /// The (level, pan) the hardware should carry for `ch` into `target`.
@@ -1079,7 +1133,8 @@ fn write_rising(state: &mut TuxMix, target: usize) {
         .collect();
     for c in rising {
         let (level, pan) = cell_level(state, c, target);
-        let _ = state.device.write_crosspoint_raw(c, target, level, pan);
+        let place = composed_place(state, c, target);
+        let _ = state.device.write_crosspoint_raw_placed(c, target, level, pan, place);
     }
 }
 
@@ -1090,11 +1145,11 @@ fn write_target(state: &mut TuxMix, target: usize) -> Result<(), Error> {
     let srcs = sources(state);
     let cells: Vec<_> = srcs
         .iter()
-        .map(|&c| (c, cell_level(state, c, target)))
+        .map(|&c| (c, cell_level(state, c, target), composed_place(state, c, target)))
         .collect();
     let mut result = Ok(());
-    for (c, (level, pan)) in cells {
-        let written = state.device.write_crosspoint_raw(c, target, level, pan);
+    for (c, (level, pan), place) in cells {
+        let written = state.device.write_crosspoint_raw_placed(c, target, level, pan, place);
         if result.is_ok() {
             result = written;
         }

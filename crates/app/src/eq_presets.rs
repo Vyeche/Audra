@@ -251,25 +251,13 @@ pub fn parse_tmeq(text: &str, name: String) -> Result<EqPreset, String> {
     }
     // Every `<val …/>` tag, wherever it sits (one per line or all on one),
     // its `e` and `v` in either order, with either quote.
-    let mut vals = std::collections::HashMap::new();
-    for tag in text.split("<val").skip(1) {
-        let tag = tag.split('>').next().unwrap_or("");
-        let (Some(key), Some(v)) = (xml_attr(tag, "e"), xml_attr(tag, "v")) else {
-            continue;
-        };
-        vals.insert(key, v);
-    }
+    let vals = crate::tm_files::vals(text);
     if vals.is_empty() {
         return Err(format!("Audra couldn't find any settings in this TotalMix EQ file, so {KEPT}"));
     }
     // Only the settings Audra uses must be numbers: another entry a later
     // TotalMix adds is no reason to refuse the file.
-    let get = |k: &str| -> Result<f32, String> {
-        let v = vals.get(k).ok_or_else(|| format!("this TotalMix EQ file has no {} setting, so {KEPT}", plain(k)))?;
-        v.trim().trim_end_matches(',').trim().parse::<f32>().ok().filter(|n| n.is_finite()).ok_or_else(|| {
-            format!("this TotalMix EQ file's {} setting isn't a number, so {KEPT}", plain(k))
-        })
-    };
+    let get = |k: &str| crate::tm_files::number(&vals, k, &plain(k), "EQ", KEPT);
     let freq = |hz: f32| hz.round().clamp(20.0, 20_000.0) as u16;
     let kind = |band: usize| -> Result<EqBandType, String> {
         if band == 2 {
@@ -305,26 +293,6 @@ pub fn parse_tmeq(text: &str, name: String) -> Result<EqPreset, String> {
         low_cut_hz: clamp_low_cut(get("LC Freq")?.round().clamp(1.0, 20_000.0) as u16),
         low_cut_slope,
     })
-}
-
-/// The value of attribute `name` in the inside of an XML tag, `name="…"`
-/// or `name='…'`.
-fn xml_attr(tag: &str, name: &str) -> Option<String> {
-    let mut rest = tag;
-    while let Some(at) = rest.find(name) {
-        let before_ok = at == 0 || rest[..at].ends_with(char::is_whitespace);
-        let after = rest[at + name.len()..].trim_start();
-        if before_ok {
-            if let Some(after) = after.strip_prefix('=') {
-                let after = after.trim_start();
-                let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-                let body = &after[1..];
-                return body.find(quote).map(|end| body[..end].to_string());
-            }
-        }
-        rest = &rest[at + name.len()..];
-    }
-    None
 }
 
 /// A TotalMix setting's name in plain words: "Band2 Q" → "band 2 Q",

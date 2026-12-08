@@ -60,6 +60,7 @@ mod mackie;
 #[cfg(test)]
 mod bench;
 mod tray;
+mod tm_files;
 mod tricks;
 mod widgets;
 #[cfg(test)]

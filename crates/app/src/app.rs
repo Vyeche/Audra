@@ -280,6 +280,18 @@ impl RmeDevice for DeviceHandle {
     fn pan(&self, ch: ChannelId, out: usize) -> Result<i8, tuxmix_core::Error> {
         delegate!(self, pan(ch, out))
     }
+    fn can_split_place(&self, ch: ChannelId) -> bool {
+        delegate!(self, can_split_place(ch))
+    }
+    fn split_place(&self, ch: ChannelId, out: usize) -> Option<i8> {
+        delegate!(self, split_place(ch, out))
+    }
+    fn set_split_place(&mut self, ch: ChannelId, out: usize, place: Option<i8>) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_split_place(ch, out, place))
+    }
+    fn write_crosspoint_raw_placed(&mut self, channel: ChannelId, output: usize, volume: f32, pan: i8, place: Option<i8>) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, write_crosspoint_raw_placed(channel, output, volume, pan, place))
+    }
     fn can_pan(&self, ch: ChannelId) -> bool {
         delegate!(self, can_pan(ch))
     }
@@ -355,6 +367,15 @@ impl RmeDevice for DeviceHandle {
     }
     fn take_dim_button_toggle(&mut self) -> bool {
         delegate!(self, take_dim_button_toggle)
+    }
+    fn take_outside_joins(&mut self) -> Vec<(ChannelId, usize, i8)> {
+        delegate!(self, take_outside_joins)
+    }
+    fn return_outside_joins(&mut self, joins: Vec<(ChannelId, usize, i8)>) {
+        delegate!(self, return_outside_joins(joins))
+    }
+    fn set_composed_outputs(&mut self, pairs: Vec<usize>) {
+        delegate!(self, set_composed_outputs(pairs))
     }
     fn set_dim(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_dim(on))
@@ -1769,6 +1790,9 @@ pub enum Message {
     FxPresetSave,
     FxPresetCancel,
     FxPresetRemove(crate::fx::Unit, usize),
+    /// "Open a TotalMix preset…": the file dialog, then the file it gave.
+    FxPresetImport(crate::fx::Unit),
+    FxPresetImportFrom(crate::fx::Unit, Option<std::path::PathBuf>),
     /// What AN1/2's FX send follows (Audra settings, Mixer).
     SetFxSendFollow(crate::fx::SendFollow),
     /// The mix Quick's third step listens on (its own; the Mixer's mix
@@ -4158,6 +4182,39 @@ fn fader_level(state: &TuxMix, cid: ChannelId, out: usize) -> f32 {
 /// up (the level audit: the copy reached the card loud, then was walked
 /// back; AN1→2, a mic preset's stereo and Reset Mix's "All stereo" never
 /// walked it back at all).
+/// A split pair joined outside Audra: the cells that had a place go
+/// back on their own sides through the Control Room's holds, gliding up
+/// from their own side's share, as an in-app join does.
+fn rewrite_outside_joins(state: &mut TuxMix) {
+    let joins = state.device.take_outside_joins();
+    if joins.is_empty() {
+        return;
+    }
+    let db = |v: f32| 20.0 * v.max(1e-6).log10();
+    let now = Instant::now();
+    let mut failed = Vec::new();
+    for (c, out, place) in joins {
+        // A glide already on its way: its target is the fader.
+        let v = state.fader_glides.get(&(c, out)).map_or_else(|| state.device.volume(c, out).unwrap_or(0.0), |g| g.to);
+        let (pl, pr) = tuxmix_core::channel::pan_split_power(v, place);
+        let old = if matches!(c, ChannelId::Playback(i) if i % 2 == 1) { pr } else { pl };
+        if db(v) > db(old) + RAMP_OVER_DB as f32 {
+            if write_send(state, out, |d| d.set_volume(c, out, old)).is_err() {
+                // The model still holds v: put the fader back and try
+                // again next poll, the old crossed cell still unread.
+                let _ = write_send(state, out, |d| d.set_volume(c, out, v));
+                failed.push((c, out, place));
+                continue;
+            }
+            state.fader_glides.insert((c, out), FaderGlide { from_db: db(old).max(-60.0), to_db: db(v), to: v, since: now, via: GlideVia::OneChannel });
+        } else if write_send(state, out, |d| d.set_volume(c, out, v)).is_err() {
+            failed.push((c, out, place));
+        }
+    }
+    state.device.return_outside_joins(failed);
+    crate::control_room::after_mix_change(state, None);
+}
+
 pub(crate) fn link_sources_gently(state: &mut TuxMix, left: ChannelId) -> Result<(), tuxmix_core::Error> {
     let (r, pair) = match left {
         ChannelId::Input(i) => (ChannelId::Input(i | 1), i / 2),
@@ -4176,7 +4233,22 @@ pub(crate) fn link_sources_gently(state: &mut TuxMix, left: ChannelId) -> Result
     };
     let unmuting = muted(state, r) && !muted(state, l);
     let pairs = state.device.output_pair_count();
-    let before: Vec<f32> = (0..pairs).map(|o| if unmuting { 0.0 } else { fader_level(state, r, o) }).collect();
+    // What each side's own cell plays now: a placed channel (a split one at a place) only its
+    // share of the fader on its own side (none when placed hard across),
+    // so a join that puts it back there glides up too.
+    let own_now = |state: &TuxMix, c: ChannelId, o: usize| {
+        let level = fader_level(state, c, o);
+        match state.device.split_place(c, o) {
+            Some(p) => {
+                let (pl, pr) = tuxmix_core::channel::pan_split_power(level, p);
+                if c == r { pr } else { pl }
+            }
+            None => level,
+        }
+    };
+    let before_l: Vec<f32> = (0..pairs).map(|o| own_now(state, l, o)).collect();
+    let placed_l: Vec<bool> = (0..pairs).map(|o| state.device.split_place(l, o).is_some()).collect();
+    let before: Vec<f32> = (0..pairs).map(|o| if unmuting { 0.0 } else { own_now(state, r, o) }).collect();
     state.device.hold_card(true);
     let done = match left {
         ChannelId::Input(_) => state.device.set_input_pair_linked(pair, true),
@@ -4185,12 +4257,18 @@ pub(crate) fn link_sources_gently(state: &mut TuxMix, left: ChannelId) -> Result
     state.device.hold_card(false);
     // The left side's cells too: the link set the pair's pan in the model
     // alone under the hold (the advisor).
-    for out in 0..pairs {
-        let v = state.device.volume(l, out).unwrap_or(0.0);
-        let _ = write_send(state, out, |d| d.set_volume(l, out, v));
-    }
     let db = |v: f32| 20.0 * v.max(1e-6).log10();
     let now = Instant::now();
+    for out in 0..pairs {
+        let v = state.device.volume(l, out).unwrap_or(0.0);
+        let (old, new) = (before_l[out], fader_level(state, l, out));
+        if placed_l[out] && db(new) > db(old) + RAMP_OVER_DB as f32 {
+            let _ = write_send(state, out, |d| d.set_volume(l, out, old));
+            state.fader_glides.insert((l, out), FaderGlide { from_db: db(old).max(-60.0), to_db: db(new), to: v, since: now, via: GlideVia::OneChannel });
+        } else {
+            let _ = write_send(state, out, |d| d.set_volume(l, out, v));
+        }
+    }
     for (out, &old) in before.iter().enumerate() {
         let new = fader_level(state, r, out);
         if db(new) > db(old) + RAMP_OVER_DB as f32 {
@@ -6425,8 +6503,23 @@ fn trim_other_routings(state: &mut TuxMix, cid: ChannelId, out: usize, old: f32,
 /// Same relative-delta grouping as `apply_grouped_volume`, for pan.
 /// A strip's pan into submix `out`.  A linked input pair shows as one
 /// strip, and its pan is the pair's: see `RmeDevice::set_input_pair_pan`.
-fn strip_pan(state: &TuxMix, cid: ChannelId, out: usize) -> Option<i8> {
+/// The side a split channel sits on alone, TotalMix's L100 for a pair's
+/// left channel and R100 for its right: where its knob rests without a
+/// place, and where a double-click puts it back.
+pub(crate) fn split_home(cid: ChannelId) -> i8 {
     match cid {
+        ChannelId::Input(i) | ChannelId::Playback(i) if i % 2 == 1 => 100,
+        _ => -100,
+    }
+}
+
+/// What a strip's pan knob shows: a split channel's place, a linked AS/ADAT
+/// pair's balance, else the channel's pan. Every surface reads this one
+/// (the strip, Mackie's V-Pots and rings, OSC), so none moves from 0.
+pub(crate) fn strip_pan(state: &TuxMix, cid: ChannelId, out: usize) -> Option<i8> {
+    match cid {
+        // A split stereo channel's knob is its place (absent: its side).
+        _ if state.device.can_split_place(cid) => Some(state.device.split_place(cid, out).unwrap_or(split_home(cid))),
         ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
             Some(state.device.input_pair_pan(i / 2, out))
         }
@@ -6441,6 +6534,12 @@ fn set_strip_pan(
     pan: i8,
 ) -> Result<(), tuxmix_core::Error> {
     let result = match cid {
+        // A split stereo channel: its place between the two sides, its own
+        // side alone stored as no place (written as it always was).
+        _ if state.device.can_split_place(cid) => {
+            let place = (pan != split_home(cid)).then_some(pan);
+            write_send(state, out, |d| d.set_split_place(cid, out, place))
+        }
         ChannelId::Input(i) if state.device.input_pair_linked(i / 2) => {
             write_send(state, out, |d| d.set_input_pair_pan(i / 2, out, pan))
         }
@@ -6494,7 +6593,8 @@ fn osc_snapshot(state: &mut TuxMix) {
         let cid = ChannelId::Input(ch.id);
         for out in 0..n_out {
             notify_osc(state, OscOutbound::Volume(cid, out, ch.volumes[out]));
-            notify_osc(state, OscOutbound::Pan(cid, out, ch.pans[out]));
+            let pan = strip_pan(state, cid, out).unwrap_or(ch.pans[out]);
+            notify_osc(state, OscOutbound::Pan(cid, out, pan));
         }
         notify_osc(state, OscOutbound::Mute(cid, ch.mute));
         notify_osc(state, OscOutbound::Solo(cid, ch.solo));
@@ -6509,7 +6609,8 @@ fn osc_snapshot(state: &mut TuxMix) {
         let cid = ChannelId::Playback(ch.id);
         for out in 0..n_out {
             notify_osc(state, OscOutbound::Volume(cid, out, ch.volumes[out]));
-            notify_osc(state, OscOutbound::Pan(cid, out, ch.pans[out]));
+            let pan = strip_pan(state, cid, out).unwrap_or(ch.pans[out]);
+            notify_osc(state, OscOutbound::Pan(cid, out, pan));
         }
         notify_osc(state, OscOutbound::Mute(cid, ch.mute));
         notify_osc(state, OscOutbound::Solo(cid, ch.solo));
@@ -6531,7 +6632,7 @@ fn osc_echo(state: &mut TuxMix, cmd: &OscCommand) {
     let input = |state: &TuxMix, i: usize| state.device.inputs().get(i).cloned();
     let msg = match *cmd {
         OscCommand::Volume(cid, out, _) => state.device.volume(cid, out).ok().map(|v| OscOutbound::Volume(cid, out, v)),
-        OscCommand::Pan(cid, out, _) => state.device.pan(cid, out).ok().map(|p| OscOutbound::Pan(cid, out, p)),
+        OscCommand::Pan(cid, out, _) => strip_pan(state, cid, out).map(|p| OscOutbound::Pan(cid, out, p)),
         OscCommand::Mute(cid, _) => Some(OscOutbound::Mute(cid, channel_is_muted(state, cid))),
         OscCommand::Solo(cid, _) => Some(OscOutbound::Solo(cid, channel_is_soloed(state, cid))),
         OscCommand::OutputVolume(i, _) => state.device.outputs().get(i).map(|o| OscOutbound::OutputVolume(i, o.volume)),
@@ -6750,6 +6851,8 @@ fn is_undoable(message: &Message) -> bool {
             | Message::FxPresetSave
             | Message::FxPresetCancel
             | Message::FxPresetRemove(..)
+            | Message::FxPresetImport(_)
+            | Message::FxPresetImportFrom(..)
             | Message::SetFxSendFollow(_)
             | Message::FxCardClose
             | Message::CelebrationClose
@@ -7020,6 +7123,8 @@ fn locked_out(state: &TuxMix, message: &Message) -> bool {
         Message::WorkspaceLoadArm(_) | Message::WorkspaceOpenFile | Message::WorkspaceRestoreBefore => true,
         // So is opening a snapshot file, which replaces the mix too.
         Message::SnapshotOpenFile => true,
+        // Opening a TotalMix effect preset loads it, a level change.
+        Message::FxPresetImport(_) | Message::FxPresetImportFrom(..) => true,
         // Arming 48V is held like switching it, so the first click
         // already says the mix is locked.
         Message::PhantomArm(_) | Message::LinkArm(_) => true,
@@ -7731,7 +7836,10 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             let before = panel_fingerprint(state);
             let gains_before: Vec<Option<u32>> = state.device.inputs().iter().map(|c| c.gain).collect();
             let panel_before = panel_state(state);
+            let composed = crate::control_room::overridden_pairs(state);
+            state.device.set_composed_outputs(composed);
             let _ = state.device.poll_events();
+            rewrite_outside_joins(state);
             // A level, mute or Dim the unit's own panel moved (read before
             // Audra's glides step below): no undo step of its own, so the
             // notice's key goes (job 56). Past a read-back's rounding only.
@@ -9120,16 +9228,20 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::PanReset(cid, out) => {
             if state.selected.len() > 1 && state.selected.contains(&cid) {
                 for sel in state.selected.clone() {
-                    if let Err(e) = set_strip_pan(state, sel, out, 0) {
+                    let home = if state.device.can_split_place(sel) { split_home(sel) } else { 0 };
+                    if let Err(e) = set_strip_pan(state, sel, out, home) {
                         fail(state, "set_pan", &e);
                     }
-                    notify_osc(state, OscOutbound::Pan(sel, out, 0));
+                    notify_osc(state, OscOutbound::Pan(sel, out, home));
                 }
             } else {
-                if let Err(e) = set_strip_pan(state, cid, out, 0) {
+                // A split channel goes back to its own side, where a
+                // split puts it; everything else to the centre.
+                let home = if state.device.can_split_place(cid) { split_home(cid) } else { 0 };
+                if let Err(e) = set_strip_pan(state, cid, out, home) {
                     fail(state, "set_pan", &e);
                 }
-                notify_osc(state, OscOutbound::Pan(cid, out, 0));
+                notify_osc(state, OscOutbound::Pan(cid, out, home));
             }
         }
         Message::ToggleCollapse(cid) => {
@@ -9466,6 +9578,8 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         | Message::FxPresetSave
         | Message::FxPresetCancel
         | Message::FxPresetRemove(..)
+        | Message::FxPresetImport(_)
+        | Message::FxPresetImportFrom(..)
         | Message::SetFxSendFollow(_)
         | Message::FxMakeHeard(_)
         | Message::FxTurnBackDown
@@ -16708,7 +16822,7 @@ pub(crate) fn strip_params<'a>(
         type_tag: None,
         vol: 0.0,
         pan: 0,
-        can_pan: state.device.can_pan(cid),
+        can_pan: state.device.can_pan(cid) || state.device.can_split_place(cid),
         meter: fader::MeterFrame::still(0.0),
         meter_available: false,
         meter2: None,
@@ -24213,6 +24327,91 @@ mod tests {
         // A playback's send is a keyboard stop too.
         assert!(crate::keyfocus::panel_items(&state, ChannelId::Playback(0)).contains(&PanelItem::FxSend));
         assert!(crate::keyfocus::panel_items(&state, ChannelId::Input(4)).contains(&PanelItem::FxSend));
+    }
+
+    /// A join puts a placed channel back on its own side gently (Fable P2-3).
+    #[test]
+    fn a_join_glides_a_channel_placed_away_from_its_own_side() {
+        let mut state = new(true, None, None);
+        let pb1 = ChannelId::Playback(0);
+        let _ = state.device.set_stereo_split(0, true);
+        let _ = state.device.set_volume(pb1, 0, 1.0);
+        let _ = update(&mut state, Message::PanChanged(pb1, 0, 100));
+        assert_eq!(state.device.split_place(pb1, 0), Some(100), "hard across: its own side silent");
+        let _ = super::link_sources_gently(&mut state, pb1);
+        assert!(state.fader_glides.contains_key(&(pb1, 0)), "back on its own side it glides up, not in one step");
+        // A mix with no place had its own side at the fader already.
+        assert!(!state.fader_glides.contains_key(&(pb1, 1)));
+    }
+
+    /// Mackie and OSC read the place a split channel's knob shows (Fable P2-2).
+    #[test]
+    fn surfaces_read_a_split_channels_place_not_zero() {
+        let mut state = new(true, None, None);
+        let pb1 = ChannelId::Playback(0);
+        let _ = state.device.set_stereo_split(0, true);
+        assert_eq!(super::strip_pan(&state, pb1, 0), Some(-100), "its own side, as the strip shows");
+        let _ = update(&mut state, Message::PanChanged(pb1, 0, -60));
+        assert_eq!(super::strip_pan(&state, pb1, 0), Some(-60));
+        assert_ne!(state.device.pan(pb1, 0).unwrap_or(0), -60, "the plain pan is not the place: surfaces must not read it");
+    }
+
+    /// A split stereo channel's place (cap_pan6): its knob rests on its own
+    /// side, as TotalMix puts a fresh split (L100/R100) and as Audra always
+    /// played one; turned, it plays both sides by constant power; a
+    /// double-click puts it back; a join or a link forgets it, so the next
+    /// split starts on its own side again; a scene keeps it; the Cue plays
+    /// the cued mix's place.
+    #[test]
+    fn a_split_channel_has_a_place_of_its_own_between_the_sides() {
+        let mut state = new(true, None, None);
+        let (pb1, pb2) = (ChannelId::Playback(0), ChannelId::Playback(1));
+        assert!(!state.device.can_split_place(pb1), "a linked pair has a balance, not places");
+        assert!(!state.device.can_split_place(ChannelId::Input(0)), "a mono input pans as before");
+        let _ = state.device.set_stereo_split(0, true);
+        assert!(state.device.can_split_place(pb1));
+        assert_eq!((super::strip_pan(&state, pb1, 0), super::strip_pan(&state, pb2, 0)), (Some(-100), Some(100)));
+        let _ = state.device.set_volume(pb1, 0, 1.0);
+        let (_, playbacks) = crate::control_room::heard_side_levels(&state);
+        assert_eq!(playbacks[0][0], [1.0, 0.0], "no place: its own side alone, as always");
+        // Turned to the centre: -3 dB on both sides.
+        let _ = update(&mut state, Message::PanChanged(pb1, 0, 0));
+        assert_eq!(state.device.split_place(pb1, 0), Some(0));
+        assert_eq!(state.device.split_place(pb1, 1), None, "each mix its own");
+        let (_, playbacks) = crate::control_room::heard_side_levels(&state);
+        let [l, r] = playbacks[0][0];
+        assert!((l - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3 && (r - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3, "centre: {l} {r}");
+        // Turned back to its own side, it holds no place at all.
+        let _ = update(&mut state, Message::PanChanged(pb1, 0, -100));
+        assert_eq!(state.device.split_place(pb1, 0), None);
+        let _ = update(&mut state, Message::PanChanged(pb2, 1, -40));
+        let _ = update(&mut state, Message::PanReset(pb2, 1));
+        assert_eq!(state.device.split_place(pb2, 1), None, "a double-click: its own side");
+        // The Cue plays the cued mix's place.
+        let _ = update(&mut state, Message::PanChanged(pb1, 1, 30));
+        let cue = crate::control_room::cue_target(&state);
+        state.control_room.cue = Some(1);
+        assert_eq!(crate::control_room::composed_place(&state, pb1, cue), Some(30));
+        state.control_room.cue = None;
+        // A scene keeps it.
+        let scene = state.device.capture_scene();
+        let _ = update(&mut state, Message::PanChanged(pb1, 1, -100));
+        let _ = state.device.apply_scene(&scene);
+        assert_eq!(state.device.split_place(pb1, 1), Some(30));
+        // Joined, the places go; split again, its own side.
+        let _ = super::link_sources_gently(&mut state, pb1);
+        assert!(!state.device.can_split_place(pb1));
+        let _ = state.device.set_stereo_split(0, true);
+        assert_eq!(state.device.split_place(pb1, 1), None);
+        // ADAT 3/4 unlinked: each side its own place; linked, forgotten.
+        let adat3 = ChannelId::Input(6);
+        let _ = state.device.set_input_pair_linked(3, false);
+        assert_eq!(super::strip_pan(&state, adat3, 1), Some(-100));
+        let _ = update(&mut state, Message::PanChanged(adat3, 1, 20));
+        assert_eq!(state.device.split_place(adat3, 1), Some(20));
+        let _ = super::link_sources_gently(&mut state, adat3);
+        let _ = state.device.set_input_pair_linked(3, false);
+        assert_eq!(state.device.split_place(adat3, 1), None);
     }
 
     /// AS 1/2 and the ADAT inputs have an EQ, and a linked

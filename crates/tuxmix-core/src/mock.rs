@@ -396,6 +396,7 @@ impl RmeDevice for MockBabyfacePro {
                 input_link: true,
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
+                split_place: Default::default(),
             },
             input_meters: vec![0.0; PROFILE.input_count()],
             playback_meters: vec![0.0; PROFILE.output_pair_count() * 2],
@@ -917,8 +918,31 @@ impl RmeDevice for MockBabyfacePro {
         if pb >= self.playbacks.len() {
             return Err(Error::InvalidChannel(format!("Playback {pb}")));
         }
+        if self.playbacks[pb].split != split {
+            // As the Babyface backend: a change either way forgets the
+            // pair's places.
+            self.settings.forget_split_places(ChannelId::Playback(pb & !1));
+        }
         self.playbacks[pb].split = split;
         self.playbacks[pb ^ 1].split = split;
+        Ok(())
+    }
+
+    /// As the Babyface backend with crossed cells: a split playback
+    /// channel, or one side of an unlinked AS/ADAT pair.
+    fn can_split_place(&self, channel: ChannelId) -> bool {
+        match channel {
+            ChannelId::Input(i) => i >= 4 && i < self.inputs.len() && !self.input_pair_linked(i / 2),
+            ChannelId::Playback(i) => self.playbacks.get(i).is_some_and(|p| p.split),
+            ChannelId::Output(_) => false,
+        }
+    }
+
+    fn set_split_place(&mut self, channel: ChannelId, out: usize, place: Option<i8>) -> Result<(), Error> {
+        if out >= self.output_pair_count() || !self.can_split_place(channel) {
+            return Err(Error::InvalidChannel("Only a split stereo channel has a place between the sides".into()));
+        }
+        self.settings.set_split_place_of(channel, out, place);
         Ok(())
     }
 

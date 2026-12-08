@@ -587,7 +587,7 @@ pub fn for_message(state: &TuxMix, message: &Message) -> Option<Sound> {
         // Reverb and Echo's presets as EQ's and the mic's: a pick and the
         // naming taps, Remove arms then goes with Off (they were silent;
         // the reviewer, 2026-11-14). Their save plays in `fx::save_preset`.
-        Message::FxPresetLoad(..) | Message::FxPresetSaveStart(_) | Message::FxPresetCancel => Some(Sound::Tap),
+        Message::FxPresetLoad(..) | Message::FxPresetSaveStart(_) | Message::FxPresetCancel | Message::FxPresetImport(_) => Some(Sound::Tap),
         Message::FxPresetRemove(unit, i) => {
             let count = match unit {
                 crate::fx::Unit::Reverb => state.fx_presets.reverb.len(),
