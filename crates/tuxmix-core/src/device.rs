@@ -149,9 +149,68 @@ pub struct DeviceSettings {
     /// strip, not only the mic pair.
     #[serde(default)]
     pub input_pair_link: Vec<bool>,
+    /// Where each split stereo channel sits in each output pair: TotalMix's
+    /// pan on a split playback channel or one side of an unlinked AS/ADAT
+    /// pair, across its own cell and its crossed one (cap_pan6), -100 hard
+    /// left … +100 hard right. By channel ([`split_place_key`]), one entry
+    /// per output pair; missing, or `None`, is its own side alone, hard, as
+    /// TotalMix puts a channel just split (L100/R100) and as Audra always
+    /// wrote one. Only the strip's knob sets one; a link or a join, either
+    /// way, forgets the pair's, so the next split starts on its own side.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub split_place: std::collections::BTreeMap<String, Vec<Option<i8>>>,
+}
+
+/// The key a split channel's place is kept under in
+/// [`DeviceSettings::split_place`]: a stereo source's channel (AS 1/2 and
+/// the ADAT inputs, every playback channel). None for the mono inputs and
+/// the outputs.
+pub fn split_place_key(channel: crate::channel::ChannelId) -> Option<String> {
+    match channel {
+        crate::channel::ChannelId::Input(i) if i >= 4 => Some(format!("in{}", i + 1)),
+        crate::channel::ChannelId::Playback(i) => Some(format!("pb{}", i + 1)),
+        _ => None,
+    }
 }
 
 impl DeviceSettings {
+    /// The place stored for split channel `channel` in output pair `out`
+    /// (whether it plays is the backend's: only while split, with crossed
+    /// cells).
+    pub fn split_place_of(&self, channel: crate::channel::ChannelId, out: usize) -> Option<i8> {
+        split_place_key(channel).and_then(|k| self.split_place.get(&k)?.get(out).copied().flatten()).map(|p| p.clamp(-100, 100))
+    }
+
+    /// Stores (or with `None` forgets) `channel`'s place in output pair
+    /// `out`; a channel with none left is dropped.
+    pub fn set_split_place_of(&mut self, channel: crate::channel::ChannelId, out: usize, place: Option<i8>) {
+        let Some(k) = split_place_key(channel) else {
+            return;
+        };
+        let v = self.split_place.entry(k.clone()).or_default();
+        if v.len() <= out {
+            v.resize(out + 1, None);
+        }
+        v[out] = place.map(|p| p.clamp(-100, 100));
+        if v.iter().all(Option::is_none) {
+            self.split_place.remove(&k);
+        }
+    }
+
+    /// Forgets every place of the pair holding `left` (both channels).
+    pub fn forget_split_places(&mut self, left: crate::channel::ChannelId) {
+        let pair = match left {
+            crate::channel::ChannelId::Input(i) => [crate::channel::ChannelId::Input(i & !1), crate::channel::ChannelId::Input(i | 1)],
+            crate::channel::ChannelId::Playback(i) => [crate::channel::ChannelId::Playback(i & !1), crate::channel::ChannelId::Playback(i | 1)],
+            crate::channel::ChannelId::Output(_) => return,
+        };
+        for c in pair {
+            if let Some(k) = split_place_key(c) {
+                self.split_place.remove(&k);
+            }
+        }
+    }
+
     /// Whether output channel `ch` has its phase inverted.
     pub fn output_phase_of(&self, ch: usize) -> bool {
         self.output_phase.get(ch).copied().unwrap_or(false)
@@ -611,6 +670,48 @@ pub trait RmeDevice {
         })
     }
 
+    /// [`Self::write_crosspoint_raw`] for a split stereo channel at `place`
+    /// (the place it has in the mix the caller composed from, which may not
+    /// be `output`: the Cue, Speaker B). `None` writes as the plain call;
+    /// a place is used only where the channel is split with crossed cells.
+    fn write_crosspoint_raw_placed(
+        &mut self,
+        channel: ChannelId,
+        output: usize,
+        volume: f32,
+        pan: i8,
+        place: Option<i8>,
+    ) -> Result<(), Error> {
+        let _ = place;
+        self.write_crosspoint_raw(channel, output, volume, pan)
+    }
+
+    /// Whether `channel` is a split stereo channel that can sit anywhere
+    /// between the two sides (a split playback channel, one side of an
+    /// unlinked AS/ADAT pair, where the driver has crossed cells). None
+    /// by default.
+    fn can_split_place(&self, channel: ChannelId) -> bool {
+        let _ = channel;
+        false
+    }
+
+    /// Where split channel `channel` plays in output pair `out`, while it
+    /// can ([`Self::can_split_place`]) and one is set; None is its own
+    /// side alone.
+    fn split_place(&self, channel: ChannelId, out: usize) -> Option<i8> {
+        if !self.can_split_place(channel) {
+            return None;
+        }
+        self.settings().split_place_of(channel, out)
+    }
+
+    /// Sets split channel `channel`'s place in output pair `out` (None:
+    /// back to its own side alone), and writes its two cells as heard.
+    fn set_split_place(&mut self, channel: ChannelId, out: usize, place: Option<i8>) -> Result<(), Error> {
+        let _ = (channel, out, place);
+        Err(Error::InvalidChannel("This device has no split channel place".into()))
+    }
+
     /// Lets the application act on the front panel's DIM button itself
     /// (`true`) instead of the backend applying its own Dim, the way
     /// TotalMix decides what DIM does on Windows. Backends without such a
@@ -624,6 +725,29 @@ pub trait RmeDevice {
     /// [`Self::poll_events`].
     fn take_dim_button_toggle(&mut self) -> bool {
         false
+    }
+
+    /// Cells a split pair joined outside Audra left placed (split places): each
+    /// (channel, output pair, the place it had), its places already
+    /// forgotten in the model and the cells not yet written. The app writes
+    /// them through the Control Room's holds, gently. Read after every
+    /// [`Self::poll_events`]: until taken, their cells stay out of the
+    /// re-read.
+    fn take_outside_joins(&mut self) -> Vec<(ChannelId, usize, i8)> {
+        Vec::new()
+    }
+
+    /// Hands back outside joins whose write failed, to be tried again at
+    /// the next poll (their cells stay out of the re-read until then).
+    fn return_outside_joins(&mut self, joins: Vec<(ChannelId, usize, i8)>) {
+        let _ = joins;
+    }
+
+    /// The output pairs the app composes itself (Cue, Talkback, Speaker B,
+    /// solo...): their cells are not the user's mix, so the re-read of
+    /// outside changes leaves them alone. Set before [`Self::poll_events`].
+    fn set_composed_outputs(&mut self, pairs: Vec<usize>) {
+        let _ = pairs;
     }
 
     /// Sets output pair `pair`'s mute, respecting its link state — same
@@ -691,7 +815,13 @@ pub trait RmeDevice {
         while v.len() <= pair {
             v.push(defaults[v.len()]);
         }
-        v[pair] = linked;
+        let was = std::mem::replace(&mut v[pair], linked);
+        // A change either way forgets the pair's split places (model only:
+        // a link's own writes come next and carry none; an unlink writes
+        // nothing new, its channels on their own sides as before).
+        if was != linked {
+            self.settings_mut().forget_split_places(ChannelId::Input(pair * 2));
+        }
         if linked {
             for out in 0..self.output_pair_count() {
                 let pan = self.input_pair_pan(pair, out);
@@ -1474,5 +1604,38 @@ mod output_proc_tests {
         assert!(s.output_phase.is_empty() && s.output_ms.is_empty(), "all off saves as nothing");
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("output_phase") && !json.contains("output_ms"));
+    }
+}
+
+#[cfg(test)]
+mod split_place_tests {
+    use super::*;
+
+    #[test]
+    fn a_split_place_is_kept_per_channel_and_output_and_saved() {
+        let mut s = crate::mock::MockBabyfacePro::open().unwrap().settings().clone();
+        let pb1 = ChannelId::Playback(0);
+        assert_eq!(s.split_place_of(pb1, 1), None, "unset: its own side");
+        s.set_split_place_of(pb1, 1, Some(0));
+        s.set_split_place_of(ChannelId::Input(6), 0, Some(120));
+        assert_eq!((s.split_place_of(pb1, 1), s.split_place_of(pb1, 0)), (Some(0), None));
+        assert_eq!(s.split_place_of(ChannelId::Input(6), 0), Some(100), "held to the knob's range");
+        // A mono input or an output has none.
+        s.set_split_place_of(ChannelId::Input(0), 0, Some(10));
+        assert_eq!(s.split_place_of(ChannelId::Input(0), 0), None);
+        // Saved with the settings (a scene), and an old scene has none.
+        let json = serde_json::to_string(&s).unwrap();
+        let back: DeviceSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.split_place_of(pb1, 1), Some(0));
+        let mut old = serde_json::to_value(&s).unwrap();
+        old.as_object_mut().unwrap().remove("split_place");
+        let old: DeviceSettings = serde_json::from_value(old).unwrap();
+        assert!(old.split_place.is_empty());
+        // Forgetting a pair takes both channels; the last None drops it.
+        s.set_split_place_of(ChannelId::Playback(1), 0, Some(-20));
+        s.forget_split_places(ChannelId::Playback(1));
+        assert_eq!((s.split_place_of(pb1, 1), s.split_place_of(ChannelId::Playback(1), 0)), (None, None));
+        s.set_split_place_of(ChannelId::Input(6), 0, None);
+        assert!(s.split_place.is_empty());
     }
 }

@@ -398,6 +398,21 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::FxPresetSave => save_preset(state),
         Message::FxPresetCancel => state.fx_naming = None,
         Message::FxPresetRemove(unit, i) => remove_preset(state, unit, i),
+        // TotalMix's own preset file, through the desktop's file dialog
+        // (the portal), asynchronous so the mixer keeps running.
+        Message::FxPresetImport(unit) => {
+            let (title, filter, ext) = match unit {
+                Unit::Reverb => ("Open a TotalMix Reverb preset", "TotalMix Reverb preset", crate::tm_files::TMRV_EXT),
+                Unit::Echo => ("Open a TotalMix Echo preset", "TotalMix Echo preset", crate::tm_files::TMEO_EXT),
+            };
+            state.fx_naming = None;
+            return Task::perform(
+                async move { rfd::AsyncFileDialog::new().set_title(title).add_filter(filter, &[ext]).pick_file().await.map(|f| f.path().to_path_buf()) },
+                move |path| Message::FxPresetImportFrom(unit, path),
+            );
+        }
+        Message::FxPresetImportFrom(unit, Some(path)) => import_preset(state, unit, &path),
+        Message::FxPresetImportFrom(_, None) => {}
         Message::FxProAudioDone(result) => {
             let line = match result {
                 Ok(()) => "Pro Audio is on: every channel of the unit is open. Reverb and Echo start in a moment.".to_string(),
@@ -600,6 +615,99 @@ fn save_preset(state: &mut TuxMix) {
     state.prefs_dirty = true;
 }
 
+/// Opens a TotalMix preset file as one of the user's presets, named after
+/// the file, and loads it. A name already used gets a number ("Big hall
+/// 2"): a file never replaces a preset of the user's. Like any preset it
+/// leaves the effect on or off as it was, and its volume comes in at 0 dB
+/// at most (`tm_files::IMPORT_VOLUME_MAX_DB`). Anything Audra can't read
+/// refuses the whole file and changes nothing.
+fn import_preset(state: &mut TuxMix, unit: Unit, path: &std::path::Path) {
+    let refuse = |state: &mut TuxMix, why: String| {
+        let text = format!("Couldn't open {}: {why}.", path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()));
+        log::warn!("{text}");
+        state.notice = Some((text, Instant::now()));
+        if state.ui_sounds {
+            crate::sounds::play(crate::sounds::Sound::Nope, state.ui_sound_db);
+        }
+    };
+    let ext = match unit {
+        Unit::Reverb => crate::tm_files::TMRV_EXT,
+        Unit::Echo => crate::tm_files::TMEO_EXT,
+    };
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+        return refuse(state, format!("{} opens TotalMix's .{ext} files, so nothing was changed", unit.word()));
+    }
+    let text = match crate::prefs::read_capped(path) {
+        Ok(text) => text,
+        Err(e) => return refuse(state, e.to_string()),
+    };
+    // The file read whole first, then the room for it.
+    let (reverb, echo, file_db) = match unit {
+        Unit::Reverb => match crate::tm_files::parse_tmrv(&text) {
+            Ok(p) => (Some(p), None, file_volume(&text, "Reverb Volume")),
+            Err(why) => return refuse(state, why),
+        },
+        Unit::Echo => match crate::tm_files::parse_tmeo(&text) {
+            Ok(p) => (None, Some(p), file_volume(&text, "Echo Volume")),
+            Err(why) => return refuse(state, why),
+        },
+    };
+    let names = user_names(state, unit);
+    if names.len() >= USER_PRESETS {
+        return refuse(state, format!("{} keeps {USER_PRESETS} presets of yours: remove one first", unit.word()));
+    }
+    let name = unused_name(&crate::tm_files::preset_name(path), &names);
+    let at = match (reverb, echo) {
+        (Some(params), _) => put_named(&mut state.fx_presets.reverb, None, Named { name: name.clone(), params }),
+        (_, Some(params)) => put_named(&mut state.fx_presets.echo, None, Named { name: name.clone(), params }),
+        _ => return,
+    };
+    state.prefs_dirty = true;
+    load_preset(state, unit, PresetPick::User(at));
+    let capped = file_db.is_some_and(|db| db > crate::tm_files::IMPORT_VOLUME_MAX_DB);
+    let tail = if capped { " Its volume came in at 0 dB (the file said louder): turn it up by hand if you want it." } else { "" };
+    state.notice = Some((format!("Added \u{201c}{name}\u{201d} from TotalMix to {}'s presets, and loaded it.{tail}", unit.word()), Instant::now()));
+    if state.ui_sounds {
+        crate::sounds::play(crate::sounds::Sound::Done, state.ui_sound_db);
+    }
+}
+
+/// The volume a TotalMix file says, as written (before Audra holds it).
+fn file_volume(text: &str, key: &str) -> Option<f32> {
+    crate::tm_files::number(&crate::tm_files::vals(text), key, "volume", "", "").ok()
+}
+
+/// `name`, or the first "name 2", "name 3"… no preset in `names` has (any
+/// case), held to the name field's limit.
+fn unused_name(name: &str, names: &[String]) -> String {
+    let free = |n: &str| !names.iter().any(|t| t.eq_ignore_ascii_case(n));
+    if free(name) {
+        return name.to_string();
+    }
+    (2..)
+        .map(|k| {
+            let suffix = format!(" {k}");
+            let room = crate::app::NAME_MAX.saturating_sub(suffix.chars().count());
+            format!("{}{suffix}", name.chars().take(room).collect::<String>())
+        })
+        .find(|n| free(n))
+        .unwrap_or_default()
+}
+
+/// Puts `named` at `taken`, or after the rest; where it went.
+fn put_named<P>(list: &mut Vec<Named<P>>, taken: Option<usize>, named: Named<P>) -> usize {
+    match taken {
+        Some(i) => {
+            list[i] = named;
+            i
+        }
+        None => {
+            list.push(named);
+            list.len() - 1
+        }
+    }
+}
+
 /// Removes one of the user's presets on the second choice within a few
 /// seconds; the first asks (as a mic preset's removal does).
 fn remove_preset(state: &mut TuxMix, unit: Unit, i: usize) {
@@ -651,6 +759,7 @@ impl PartialEq for MenuEntry {
 enum MenuAction {
     Load(PresetPick),
     SaveNew,
+    Import,
     Remove(usize),
 }
 
@@ -681,6 +790,7 @@ fn preset_row(state: &TuxMix, unit: Unit, scale: f32) -> Element<'_, Message> {
     );
     entries.push(MenuEntry { action: MenuAction::Load(PresetPick::Default), label: "Default".into() });
     entries.push(MenuEntry { action: MenuAction::SaveNew, label: "Save as new\u{2026}".into() });
+    entries.push(MenuEntry { action: MenuAction::Import, label: "Open a TotalMix preset\u{2026}".into() });
     if let Some((PresetPick::User(i), name)) = &current {
         entries.push(MenuEntry { action: MenuAction::Remove(*i), label: format!("Remove \u{201c}{name}\u{201d}") });
     }
@@ -692,6 +802,7 @@ fn preset_row(state: &TuxMix, unit: Unit, scale: f32) -> Element<'_, Message> {
         pick_list(entries, shown, move |entry: MenuEntry| match entry.action {
             MenuAction::Load(pick) => Message::FxPresetLoad(unit, pick),
             MenuAction::SaveNew => Message::FxPresetSaveStart(unit),
+            MenuAction::Import => Message::FxPresetImport(unit),
             MenuAction::Remove(i) => Message::FxPresetRemove(unit, i),
         })
         .placeholder("Preset")
@@ -2676,6 +2787,82 @@ mod tests {
         let p = state.fx.reverb;
         let _ = update(&mut state, Message::FxReverb(ReverbParams { smooth: 12.0, ..p }));
         assert!(current_preset(&state, Unit::Reverb).is_none());
+    }
+
+    #[test]
+    fn a_totalmix_reverb_file_becomes_a_preset_of_yours_and_switches_nothing_on() {
+        let dir = std::env::temp_dir().join(format!("audra-tmrv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Big hall.tmrv");
+        std::fs::write(&path, "<Preset><Reverb><Params><val e=\"Algorithm\" v=\"2.00,\"/><val e=\"Pre Delay Time\" v=\"47.00,\"/><val e=\"Low Cut Freq\" v=\"20.00,\"/><val e=\"High Cut Freq\" v=\"18000.00,\"/><val e=\"Attack Time\" v=\"100.00,\"/><val e=\"Hold Time\" v=\"80.00,\"/><val e=\"Release Time\" v=\"200.00,\"/><val e=\"Room Scale\" v=\"1.00,\"/><val e=\"Reverb Time\" v=\"3.00,\"/><val e=\"Reverb Damp Frq\" v=\"18000.00,\"/><val e=\"Smoothness\" v=\"100.00,\"/><val e=\"Reverb Volume\" v=\"-3.00,\"/><val e=\"Reverb Stereo Width\" v=\"0.60,\"/></Params></Reverb></Preset>").unwrap();
+        let junk = dir.join("junk.tmrv");
+        std::fs::write(&junk, "<Preset><Echo/></Preset>").unwrap();
+        let wrong = dir.join("Big hall.tmeo");
+        std::fs::write(&wrong, "x").unwrap();
+        let mut state = new(true, None, None);
+        assert!(!is_on(&state, Unit::Reverb));
+        // Settings of the user's own, from no preset.
+        let p = state.fx.reverb;
+        let _ = update(&mut state, Message::FxReverb(ReverbParams { pre_delay_ms: 123.0, ..p }));
+        let before = state.fx.reverb;
+        // Another kind of file, or the wrong extension: nothing changes.
+        let _ = update(&mut state, Message::FxPresetImportFrom(Unit::Reverb, Some(junk)));
+        assert!(state.notice.as_ref().unwrap().0.contains("nothing was changed"));
+        let _ = update(&mut state, Message::FxPresetImportFrom(Unit::Reverb, Some(wrong)));
+        assert!(state.notice.as_ref().unwrap().0.contains(".tmrv"));
+        assert_eq!((state.fx.reverb, state.fx_presets.reverb.len()), (before, 0));
+        let _ = update(&mut state, Message::FxPresetImportFrom(Unit::Reverb, Some(path.clone())));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(state.fx_presets.reverb.len(), 1);
+        assert_eq!(state.fx.reverb.kind, audra_fx::ReverbKind::LargeRoom);
+        assert_eq!(state.fx.reverb.volume_db, -3.0);
+        assert_eq!(current_preset(&state, Unit::Reverb), Some((PresetPick::User(0), "Big hall".into())));
+        assert!(!is_on(&state, Unit::Reverb), "a preset never switches the reverb on");
+        // The hand-made settings it replaced wait under "Your last settings".
+        assert_eq!(state.fx_memory.reverb_kept, Some(before));
+    }
+
+    #[test]
+    fn a_totalmix_echo_never_replaces_yours_comes_in_at_0_db_and_keeps_on_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("audra-tmeo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let echo = |vol: &str, fb: &str| format!("<Preset><Echo><Params><val e=\"Echo Type\" v=\"2.00,\"/><val e=\"Echo Delay Time\" v=\"0.60,\"/><val e=\"Echo Feedback\" v=\"{fb},\"/><val e=\"Echo HighCut\" v=\"0.00,\"/><val e=\"Echo Volume\" v=\"{vol},\"/><val e=\"Echo Stereo Width\" v=\"0.60,\"/></Params></Echo></Preset>");
+        let path = dir.join("Vox slap.TMEO");
+        std::fs::write(&path, echo("6.00", "100.00")).unwrap();
+        let bad = dir.join("bad.tmeo");
+        std::fs::write(&bad, echo("6.00", "100.00").replace("Type\" v=\"2.00", "Type\" v=\"7.00")).unwrap();
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::FxOn(Unit::Echo, true));
+        // One of the user's own by the file's name.
+        let _ = update(&mut state, Message::FxPresetLoad(Unit::Echo, PresetPick::Factory(0)));
+        let _ = update(&mut state, Message::FxPresetSaveStart(Unit::Echo));
+        let _ = update(&mut state, Message::FxPresetName("vox SLAP".into()));
+        let _ = update(&mut state, Message::FxPresetSave);
+        let mine = state.fx_presets.echo[0].clone();
+        let before = state.fx.echo;
+        // An echo type Audra lacks: nothing changes.
+        let _ = update(&mut state, Message::FxPresetImportFrom(Unit::Echo, Some(bad)));
+        assert_eq!((state.fx.echo, state.fx_presets.echo.len()), (before, 1));
+        let _ = update(&mut state, Message::FxPresetImportFrom(Unit::Echo, Some(path)));
+        assert_eq!(state.fx_presets.echo[0], mine, "yours is never replaced");
+        assert_eq!(state.fx_presets.echo[1].name, "Vox slap 2");
+        assert_eq!(state.fx.echo.kind, audra_fx::EchoKind::Pong);
+        assert_eq!(state.fx.echo.volume_db, 0.0, "a +6 dB file comes in at 0 dB");
+        assert!(state.notice.as_ref().unwrap().0.contains("came in at 0 dB"));
+        assert!(is_on(&state, Unit::Echo), "on stays on");
+        // Sixteen of yours: refused, nothing changes.
+        while state.fx_presets.echo.len() < USER_PRESETS {
+            let n = state.fx_presets.echo.len();
+            state.fx_presets.echo.push(Named { name: format!("e{n}"), params: before });
+        }
+        let again = dir.join("Another.tmeo");
+        std::fs::write(&again, echo("-3.00", "20.00")).unwrap();
+        let now = state.fx.echo;
+        let _ = update(&mut state, Message::FxPresetImportFrom(Unit::Echo, Some(again)));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(state.notice.as_ref().unwrap().0.contains("remove one first"));
+        assert_eq!((state.fx.echo, state.fx_presets.echo.len()), (now, USER_PRESETS));
+        assert_eq!(unused_name("a", &["A".into(), "a 2".into()]), "a 3");
     }
 
     #[test]

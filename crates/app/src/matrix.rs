@@ -540,6 +540,10 @@ pub fn hover_readout(state: &TuxMix) -> Option<String> {
             "{bus}'s own level, {}: everything this output plays, after its mix. Drag to set it",
             cell_text(v).map_or("off".to_string(), |db| format!("{db} dB"))
         ),
+        // A split channel reaches the other side by its place: its knob.
+        (_, None) if state.device.can_split_place(cid) => format!(
+            "{source} reaches {bus}'s {side_word} side through its pan: turn the knob on its strip"
+        ),
         (_, None) => format!(
             "{source} can't reach {bus}'s {side_word} side: a stereo pair's channel plays only on its own side"
         ),

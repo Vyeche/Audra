@@ -304,6 +304,15 @@ fn stereo_cells(volume: f32, w: f32, mono: bool) -> (f32, f32) {
     mono_sides(width_blend((volume, 0.0), w), mono)
 }
 
+/// A split stereo channel at `place` into an output: (own, crossed). Its
+/// two sides by constant power, as a mono input's (cap_pan6: TotalMix's two
+/// cells keep the fader's power along a sin/cos curve, -3 dB each at the
+/// centre), then Mono; the right channel's own cell is the right side.
+fn split_cells(volume: f32, place: i8, right: bool, mono: bool) -> (f32, f32) {
+    let (l, r) = mono_sides(pan_split_power(volume, place), mono);
+    if right { (r, l) } else { (l, r) }
+}
+
 /// The inverse of [`pan_split`].
 fn pan_join(l: f32, r: f32) -> (f32, i8) {
     let volume = l.max(r);
@@ -533,6 +542,12 @@ pub struct BabyfacePro {
     /// `RmeDevice::set_mono_out`), applied on every crosspoint write into
     /// it so a fader moved while Mono is on stays mono.
     mono_out: Option<usize>,
+    /// Cells a join made outside Audra left placed, for
+    /// `RmeDevice::take_outside_joins`.
+    outside_joins: Vec<(ChannelId, usize, i8)>,
+    /// Output pairs the app composes (`RmeDevice::set_composed_outputs`):
+    /// the re-read skips their cells.
+    composed_outputs: Vec<usize>,
     /// The driver has "Raw Crosspoint" (2026-11-09): output phase and M/S.
     raw_crosspoint: bool,
     /// The driver has "DSP Block" (2026-11-09): Audra computes every EQ
@@ -700,6 +715,80 @@ impl BabyfacePro {
         self.mixer.find_selem(&format!("{} Cross", BF_SOURCES[src]), output as u32)
     }
 
+    /// The channel source `src`'s side `ch` is (a stereo source's left or
+    /// right channel), and the channel its strip is (the pair's left).
+    fn stereo_source_channel(src: usize, ch: SelemChannelId) -> Option<(ChannelId, ChannelId)> {
+        let side = usize::from(ch == SelemChannelId::FrontRight);
+        match src {
+            4..=7 => {
+                let base = 4 + (src - 4) * 2;
+                Some((ChannelId::Input(base + side), ChannelId::Input(base)))
+            }
+            8..=13 => {
+                let base = (src - 8) * 2;
+                Some((ChannelId::Playback(base + side), ChannelId::Playback(base)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether source `src`'s channel `ch` is a split stereo channel that
+    /// can sit between the sides of output pair `output`: a split playback
+    /// channel or one side of an unlinked AS/ADAT pair, on the proprietary
+    /// driver, which has a crossed cell for it there.
+    fn split_active(&self, src: usize, ch: SelemChannelId, output: usize) -> bool {
+        if self.grammar != ControlGrammar::Proprietary {
+            return false;
+        }
+        let Some((_, strip)) = Self::stereo_source_channel(src, ch) else {
+            return false;
+        };
+        !crate::device::plays_as_stereo_pair(self, strip) && self.cross_selem(src, output).is_some()
+    }
+
+    /// Whether stereo source `src`'s channel `ch` holds in `output` what a
+    /// scene at level `sv` and `place` writes, with Mono folding that
+    /// output or not: at start, before the app sets Mono again.
+    fn cells_hold_scene(&mut self, src: usize, ch: SelemChannelId, output: usize, sv: f32, place: Option<i8>) -> bool {
+        let saved = self.mono_out;
+        self.mono_out = None;
+        let plain = self.crosspoint_matches(src, ch, false, output, sv, 0, sv, place);
+        self.mono_out = Some(output);
+        let folded = self.crosspoint_matches(src, ch, false, output, sv, 0, sv, place);
+        self.mono_out = saved;
+        plain || folded
+    }
+
+    /// The place the model gives source `src`'s channel `ch` in output
+    /// pair `output`, while it is split there; None is its own side alone,
+    /// written exactly as before split channels had a place.
+    fn model_place(&self, src: usize, ch: SelemChannelId, output: usize) -> Option<i8> {
+        if !self.split_active(src, ch, output) {
+            return None;
+        }
+        let (me, _) = Self::stereo_source_channel(src, ch)?;
+        self.settings.split_place_of(me, output)
+    }
+
+    /// Every split place in force, by (channel, output): what a scene load
+    /// compares before and after.
+    fn places_in_force(&self) -> Vec<(ChannelId, usize, Option<i8>)> {
+        let mut v = Vec::new();
+        for out in 0..self.profile.output_pair_count() {
+            for j in 4..self.inputs.len() {
+                if let Some((src, ch, false)) = input_crosspoint_slot(j) {
+                    v.push((ChannelId::Input(j), out, self.model_place(src, ch, out)));
+                }
+            }
+            for j in 0..self.playbacks.len() {
+                if let Some((src, ch)) = playback_crosspoint_slot(j) {
+                    v.push((ChannelId::Playback(j), out, self.model_place(src, ch, out)));
+                }
+            }
+        }
+        v
+    }
+
     /// The width source `src` (a `BF_SOURCES` index) plays with (#7): its
     /// pair's, while the pair plays as a linked stereo pair; 1 otherwise.
     fn source_width(&self, src: usize) -> f32 {
@@ -727,7 +816,7 @@ impl BabyfacePro {
                 let c = &self.inputs[j];
                 let level = crate::channel::heard_level(c.volumes.get(o).copied().unwrap_or(0.0), c.mute, c.solo, any_solo);
                 let pan = c.pans.get(o).copied().unwrap_or(0);
-                self.write_crosspoint(src, ch, is_mono, o, level, pan)
+                self.write_crosspoint(src, ch, is_mono, o, level, pan, self.model_place(src, ch, o))
             }
             ChannelId::Playback(j) => {
                 let Some((src, ch)) = playback_crosspoint_slot(j) else {
@@ -735,7 +824,7 @@ impl BabyfacePro {
                 };
                 let c = &self.playbacks[j];
                 let level = crate::channel::heard_level(self.playback_level(j, o, c.volumes.get(o).copied().unwrap_or(0.0)), c.mute, c.solo, any_solo);
-                self.write_crosspoint(src, ch, false, o, level, 0)
+                self.write_crosspoint(src, ch, false, o, level, 0, self.model_place(src, ch, o))
             }
             ChannelId::Output(_) => Ok(()),
         }
@@ -953,6 +1042,7 @@ impl BabyfacePro {
     /// hardware-validated mute/solo. A missing element (e.g. an
     /// unsupported output count) is a silent no-op, matching
     /// `set_volume`'s own `if let Some(selem) = ...` behavior.
+    #[allow(clippy::too_many_arguments)]
     fn write_crosspoint(
         &self,
         src: usize,
@@ -961,6 +1051,7 @@ impl BabyfacePro {
         output: usize,
         volume: f32,
         pan: i8,
+        place: Option<i8>,
     ) -> Result<(), Error> {
         // Held: the model alone takes it (`hold_card`); the caller's raw
         // write follows, and it never runs while held.
@@ -1023,10 +1114,16 @@ impl BabyfacePro {
             selem.set_playback_volume(SelemChannelId::FrontLeft, xp_raw(l))?;
             selem.set_playback_volume(SelemChannelId::FrontRight, xp_raw(r))?;
         } else {
-            let (own, cross) = stereo_cells(volume, w, mono);
+            // A split channel at a place: its two sides across its own and
+            // its crossed cell; otherwise its own side under the pair's
+            // width, as always.
+            let (own, cross) = match place.filter(|_| self.split_active(src, ch, output)) {
+                Some(p) => split_cells(volume, p, ch == SelemChannelId::FrontRight, mono),
+                None => stereo_cells(volume, w, mono),
+            };
             selem.set_playback_volume(ch, xp_raw(own))?;
-            // Its crossed cell, off unless a width or Mono folds this
-            // output (the driver keeps them; an older one has none).
+            // Its crossed cell, off unless a place, a width or Mono folds
+            // this output (the driver keeps them; an older one has none).
             if let Some(cross_selem) = self.cross_selem(src, output) {
                 cross_selem.set_playback_volume(ch, xp_raw(cross))?;
             }
@@ -1125,6 +1222,7 @@ impl BabyfacePro {
         model_volume: f32,
         model_pan: i8,
         card_volume: f32,
+        place: Option<i8>,
     ) -> bool {
         if self.grammar == ControlGrammar::ClassCompliant {
             return !resync_differs(model_volume, card_volume);
@@ -1140,6 +1238,19 @@ impl BabyfacePro {
         if is_mono {
             let (l, r) = mono_sides(width_blend(pan_split_power(volume, model_pan), w), mono);
             holds(SelemChannelId::FrontLeft, l) && holds(SelemChannelId::FrontRight, r)
+        } else if let Some(p) = place.filter(|_| self.split_active(src, ch, output)) {
+            // A split channel at a place: both its cells.
+            let (own, cross) = split_cells(volume, p, ch == SelemChannelId::FrontRight, mono);
+            holds(ch, own) && self.cross_selem(src, output).is_some_and(|x| x.get_playback_volume(ch).is_ok_and(|raw| raw == xp_raw(cross)))
+        } else if !mono && self.split_active(src, ch, output) {
+            // A split channel on its own side: its crossed cell silent too,
+            // else the re-read takes both cells' power into the model (the
+            // next write puts it on the own side, never past the fader).
+            holds(ch, volume) && self.cross_selem(src, output).is_some_and(|x| x.get_playback_volume(ch).is_ok_and(|raw| raw == xp_raw(0.0)))
+        } else if self.split_active(src, ch, output) {
+            // Folded by Mono: both its cells hold the half.
+            let (own, cross) = stereo_cells(volume, w, true);
+            holds(ch, own) && self.cross_selem(src, output).is_some_and(|x| x.get_playback_volume(ch).is_ok_and(|raw| raw == xp_raw(cross)))
         } else {
             holds(ch, stereo_cells(volume, w, mono).0)
         }
@@ -1157,6 +1268,7 @@ impl BabyfacePro {
         ch: SelemChannelId,
         is_mono: bool,
         output: usize,
+        place: Option<i8>,
     ) -> Option<(f32, i8)> {
         if self.grammar == ControlGrammar::ClassCompliant {
             let right = ch == SelemChannelId::FrontRight;
@@ -1189,13 +1301,34 @@ impl BabyfacePro {
                 let sides = (read(SelemChannelId::FrontLeft)?, read(SelemChannelId::FrontRight)?);
                 let (l, r) = width_unblend(sides, self.source_width(src)).unwrap_or(sides);
                 Some(pan_join_power(l, r))
+            } else if place.is_some() && self.split_active(src, ch, output) {
+                // A split channel at a place the model keeps (never read
+                // from the card): its two cells keep the fader's power, so
+                // the fader is their root sum of squares. Folded by Mono
+                // the sides no longer tell it: None, the model's level
+                // stays.
+                if self.mono_out == Some(output) {
+                    return None;
+                }
+                let cross = self.cross_selem(src, output)?.get_playback_volume(ch).ok().map(xp_volume)?;
+                Some((read(ch)?.hypot(cross), 0))
             } else {
-                // Own plus crossed: the fader, whatever the width or Mono.
                 let cross = self
                     .cross_selem(src, output)
                     .and_then(|e| e.get_playback_volume(ch).ok())
                     .map_or(0.0, xp_volume);
-                Some((read(ch)? + cross, 0))
+                if self.mono_out != Some(output) && self.split_active(src, ch, output) {
+                    // A split channel the model has no place for: crossed
+                    // cells it finds (a place lost with a crash or a scene
+                    // that failed, or a pair the Control Room composes from
+                    // another mix's place) hold the fader's power, so the
+                    // fader is their root sum of squares. With no crossed
+                    // cell that is the own cell, as before; never louder.
+                    Some((read(ch)?.hypot(cross), 0))
+                } else {
+                    // Own plus crossed: the fader, whatever the width or Mono.
+                    Some((read(ch)? + cross, 0))
+                }
             }
         }
     }
@@ -1257,7 +1390,7 @@ impl BabyfacePro {
             let (src, ch) = playback_crosspoint_slot(c)
                 .ok_or_else(|| Error::InvalidChannel(format!("Playback {c}")))?;
             let level = self.playback_level(c, output, self.playbacks[c].volumes[output]);
-            self.write_crosspoint(src, ch, false, output, level, 0)?;
+            self.write_crosspoint(src, ch, false, output, level, 0, self.model_place(src, ch, output))?;
         }
         Ok(())
     }
@@ -1447,6 +1580,30 @@ impl BabyfacePro {
             {
                 if let Ok(v) = selem.get_playback_switch(mono) {
                     let split = v != 0;
+                    // Split or joined outside Audra (amixer, a driver
+                    // reset): the pair's places go, as `set_stereo_split`
+                    // forgets them, and a join rewrites the cells that had
+                    // one, so no crossed cell of an old place keeps
+                    // sounding and none comes back with a later split.
+                    if resync && self.playbacks.get(pair * 2).is_some_and(|c| c.split != split) {
+                        let had: Vec<(ChannelId, usize, i8)> = (0..self.profile.output_pair_count())
+                            .flat_map(|o| [pair * 2, pair * 2 + 1].map(|c| (ChannelId::Playback(c), o)))
+                            .filter_map(|(c, o)| self.split_place(c, o).map(|p| (c, o, p)))
+                            .collect();
+                        self.settings.forget_split_places(ChannelId::Playback(pair * 2));
+                        self.playbacks[pair * 2].split = split;
+                        self.playbacks[pair * 2 + 1].split = split;
+                        // Joined: the app writes those cells (the Control
+                        // Room's holds, a glide); the re-read below leaves
+                        // them until then.
+                        if !split {
+                            for j in had {
+                                if !self.outside_joins.contains(&j) {
+                                    self.outside_joins.push(j);
+                                }
+                            }
+                        }
+                    }
                     if let Some(c) = self.playbacks.get_mut(pair * 2) {
                         c.split = split;
                     }
@@ -1473,7 +1630,13 @@ impl BabyfacePro {
                 continue;
             }
             for out in 0..self.profile.output_pair_count() {
-                if let Some((volume, pan)) = self.read_crosspoint(src, ch, is_mono, out) {
+                // A pair the Control Room composes holds its override, not
+                // the user's mix: read back, Cue's or Talkback's levels
+                // would become the mix (and be written back on release).
+                if resync && self.composed_outputs.contains(&out) {
+                    continue;
+                }
+                if let Some((volume, pan)) = self.read_crosspoint(src, ch, is_mono, out, self.model_place(src, ch, out)) {
                     if resync
                         && self.crosspoint_matches(
                             src,
@@ -1483,6 +1646,7 @@ impl BabyfacePro {
                             self.inputs[i].volumes[out],
                             self.inputs[i].pans[out],
                             volume,
+                            self.model_place(src, ch, out),
                         )
                     {
                         continue;
@@ -1512,9 +1676,16 @@ impl BabyfacePro {
                 continue;
             }
             for out in 0..n_out {
-                if let Some((volume, _)) = self.read_crosspoint(src, ch, false, out) {
+                // Joined outside and not yet rewritten: an old place's
+                // crossed cell would read as part of the fader.
+                if (resync && self.composed_outputs.contains(&out))
+                    || self.outside_joins.iter().any(|&(c, o, _)| c == ChannelId::Playback(i) && o == out)
+                {
+                    continue;
+                }
+                if let Some((volume, _)) = self.read_crosspoint(src, ch, false, out, self.model_place(src, ch, out)) {
                     let side = self.playback_level(i, out, self.playbacks[i].volumes[out]);
-                    if resync && self.crosspoint_matches(src, ch, false, out, side, 0, volume) {
+                    if resync && self.crosspoint_matches(src, ch, false, out, side, 0, volume, self.model_place(src, ch, out)) {
                         continue;
                     }
                     card[i][out] = Some(volume);
@@ -1525,6 +1696,11 @@ impl BabyfacePro {
             let (lc, rc) = (pair * 2, pair * 2 + 1);
             for out in 0..n_out {
                 if card[lc][out].is_none() && card[rc][out].is_none() {
+                    continue;
+                }
+                // A side joined outside and not yet rewritten: the pair's
+                // join would put the other side's level on it.
+                if self.outside_joins.iter().any(|&(c, o, _)| o == out && (c == ChannelId::Playback(lc) || c == ChannelId::Playback(rc))) {
                     continue;
                 }
                 if self.playbacks[lc].split {
@@ -2056,6 +2232,7 @@ impl RmeDevice for BabyfacePro {
                 input_link: true,
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
+                split_place: Default::default(),
             },
             input_tap,
             fx_in: std::cell::Cell::new(None),
@@ -2070,6 +2247,8 @@ impl RmeDevice for BabyfacePro {
             resync_poll_at: Some(std::time::Instant::now() + FIRST_RESYNC),
             gain_poll_at: None,
             mono_out: None,
+            outside_joins: Vec::new(),
+            composed_outputs: Vec::new(),
             raw_crosspoint: false,
             dsp_block: false,
             eq_rate: std::cell::Cell::new(48_000),
@@ -2289,7 +2468,7 @@ impl RmeDevice for BabyfacePro {
             )));
         }
 
-        self.write_crosspoint(src, SelemChannelId::FrontLeft, true, output, volume, pan)?;
+        self.write_crosspoint(src, SelemChannelId::FrontLeft, true, output, volume, pan, None)?;
 
         self.inputs[idx].pans[output] = pan;
         Ok(())
@@ -2384,7 +2563,7 @@ impl RmeDevice for BabyfacePro {
                         self.inputs[idx].volumes[out]
                     };
                     let pan = self.inputs[idx].pans[out];
-                    self.write_crosspoint(src, ch, is_mono, out, level, pan)?;
+                    self.write_crosspoint(src, ch, is_mono, out, level, pan, self.model_place(src, ch, out))?;
                 }
             }
             ChannelId::Playback(idx) => {
@@ -2392,7 +2571,7 @@ impl RmeDevice for BabyfacePro {
                     .ok_or_else(|| Error::InvalidChannel(format!("Playback {}", idx)))?;
                 for out in 0..n_outputs {
                     let level = if mute { 0.0 } else { self.playback_level(idx, out, self.playbacks[idx].volumes[out]) };
-                    self.write_crosspoint(src, ch, false, out, level, 0)?;
+                    self.write_crosspoint(src, ch, false, out, level, 0, self.model_place(src, ch, out))?;
                 }
             }
             ChannelId::Output(_) => unreachable!("handled above"),
@@ -2462,7 +2641,7 @@ impl RmeDevice for BabyfacePro {
                     self.inputs[j].volumes[out]
                 };
                 let pan = self.inputs[j].pans[out];
-                self.write_crosspoint(src, ch, is_mono, out, level, pan)?;
+                self.write_crosspoint(src, ch, is_mono, out, level, pan, self.model_place(src, ch, out))?;
             }
         }
         for j in 0..self.playbacks.len() {
@@ -2478,7 +2657,7 @@ impl RmeDevice for BabyfacePro {
             let muted = self.playbacks[j].mute;
             for out in 0..n_outputs {
                 let level = if solo || muted { 0.0 } else { self.playback_level(j, out, self.playbacks[j].volumes[out]) };
-                self.write_crosspoint(src, ch, false, out, level, 0)?;
+                self.write_crosspoint(src, ch, false, out, level, 0, self.model_place(src, ch, out))?;
             }
         }
         Ok(())
@@ -2956,6 +3135,25 @@ impl RmeDevice for BabyfacePro {
                 Error::InvalidChannel(format!("Playback {pb} has no stereo split switch"))
             })?;
         selem.set_playback_switch(SelemChannelId::mono(), split as i32)?;
+        if self.playbacks[pair * 2].split != split {
+            // A change either way forgets the pair's places (model only:
+            // a fresh split sits on its own sides, as TotalMix's; a join's
+            // crossed cells are put right below).
+            let had: Vec<(usize, usize)> = (0..self.profile.output_pair_count())
+                .flat_map(|o| [pair * 2, pair * 2 + 1].map(|c| (c, o)))
+                .filter(|&(c, o)| self.split_place(ChannelId::Playback(c), o).is_some())
+                .collect();
+            self.settings.forget_split_places(ChannelId::Playback(pair * 2));
+            self.playbacks[pair * 2].split = split;
+            self.playbacks[pair * 2 + 1].split = split;
+            // Joined: only the cells that had a place, written as heard
+            // without it (their crossed cell goes); the rest as before.
+            if !split {
+                for (c, o) in had {
+                    self.rewrite_channel(ChannelId::Playback(c), o)?;
+                }
+            }
+        }
         self.playbacks[pair * 2].split = split;
         self.playbacks[pair * 2 + 1].split = split;
         // A driver before 2026-11-09 also wrote fixed levels into Main for
@@ -2978,7 +3176,7 @@ impl RmeDevice for BabyfacePro {
                 };
                 for out in 0..self.profile.output_pair_count() {
                     let level = self.playbacks[c].volumes[out];
-                    self.write_crosspoint(src, ch, false, out, level, 0)?;
+                    self.write_crosspoint(src, ch, false, out, level, 0, self.model_place(src, ch, out))?;
                 }
             }
         }
@@ -3211,6 +3409,7 @@ impl RmeDevice for BabyfacePro {
         let proc_before = (self.settings.output_phase.clone(), self.settings.output_ms.clone());
         let src_ms_before = !self.settings.source_ms.is_empty();
         let width_before = !self.settings.source_width.is_empty();
+        let places_before = self.places_in_force();
         // The scene's mutes and solos first, so its levels go to the card
         // through them: written before, every muted strip played at its
         // level until the mutes landed (OpenCode's job 8).
@@ -3356,6 +3555,15 @@ impl RmeDevice for BabyfacePro {
                 }
             }
         }
+        // A split channel's place, where it differs from before the scene
+        // (one taken away, given, moved; a link or split that changed it):
+        // those cells again, as heard. The rest wrote as they always did.
+        let places_after = self.places_in_force();
+        for (before, after) in places_before.iter().zip(&places_after) {
+            if before != after {
+                self.rewrite_channel(after.0, after.1)?;
+            }
+        }
         // Output phase and M/S as the scene has them: every pair that had
         // or has some, so one switched off gets the driver's values back.
         for pair in 0..self.profile.output_pair_count() {
@@ -3380,6 +3588,22 @@ impl RmeDevice for BabyfacePro {
     fn set_app_handles_dim_button(&mut self, on: bool) {
         self.app_handles_dim = on;
         self.dim_toggle_pending = false;
+    }
+
+    fn set_composed_outputs(&mut self, pairs: Vec<usize>) {
+        self.composed_outputs = pairs;
+    }
+
+    fn take_outside_joins(&mut self) -> Vec<(ChannelId, usize, i8)> {
+        std::mem::take(&mut self.outside_joins)
+    }
+
+    fn return_outside_joins(&mut self, joins: Vec<(ChannelId, usize, i8)>) {
+        for j in joins {
+            if !self.outside_joins.contains(&j) {
+                self.outside_joins.push(j);
+            }
+        }
     }
 
     fn take_dim_button_toggle(&mut self) -> bool {
@@ -3424,7 +3648,55 @@ impl RmeDevice for BabyfacePro {
             ChannelId::Playback(idx) if !self.playbacks[idx].split => playback_side(idx, vol, pan),
             _ => vol,
         };
-        self.write_crosspoint(src, ch, is_mono, output, vol, pan)
+        self.write_crosspoint(src, ch, is_mono, output, vol, pan, None)
+    }
+
+    fn write_crosspoint_raw_placed(
+        &mut self,
+        channel: ChannelId,
+        output: usize,
+        volume: f32,
+        pan: i8,
+        place: Option<i8>,
+    ) -> Result<(), Error> {
+        let Some(place) = place else {
+            return self.write_crosspoint_raw(channel, output, volume, pan);
+        };
+        if output >= self.profile.output_pair_count() {
+            return Err(Error::InvalidChannel(format!("Output {}", output)));
+        }
+        // A split channel: its level at the place the caller composed it
+        // from (`write_crosspoint` uses it only where it is split here).
+        let (src, ch) = match channel {
+            ChannelId::Input(idx) => match input_crosspoint_slot(idx) {
+                Some((src, ch, false)) => (src, ch),
+                _ => return self.write_crosspoint_raw(channel, output, volume, pan),
+            },
+            ChannelId::Playback(idx) => playback_crosspoint_slot(idx)
+                .ok_or_else(|| Error::InvalidChannel(format!("Playback {}", idx)))?,
+            ChannelId::Output(idx) => return Err(Error::InvalidChannel(format!("Output {idx} has no crosspoint"))),
+        };
+        self.write_crosspoint(src, ch, false, output, volume.clamp(0.0, 2.0), 0, Some(place))
+    }
+
+    fn can_split_place(&self, channel: ChannelId) -> bool {
+        let slot = match channel {
+            ChannelId::Input(idx) => input_crosspoint_slot(idx).and_then(|(src, ch, mono)| (!mono).then_some((src, ch))),
+            ChannelId::Playback(idx) => playback_crosspoint_slot(idx),
+            ChannelId::Output(_) => None,
+        };
+        slot.is_some_and(|(src, ch)| self.split_active(src, ch, 0))
+    }
+
+    fn set_split_place(&mut self, channel: ChannelId, out: usize, place: Option<i8>) -> Result<(), Error> {
+        if out >= self.profile.output_pair_count() {
+            return Err(Error::InvalidChannel(format!("Output {out}")));
+        }
+        if !self.can_split_place(channel) {
+            return Err(Error::InvalidChannel("Only a split stereo channel has a place between the sides".into()));
+        }
+        self.settings.set_split_place_of(channel, out, place);
+        self.rewrite_channel(channel, out)
     }
 
     fn restore_auto_scene(&mut self, scene: &Scene) -> Result<(), Error> {
@@ -3450,6 +3722,56 @@ impl RmeDevice for BabyfacePro {
         self.settings.output_ms = s.output_ms.clone();
         self.settings.output_eq = s.output_eq.clone();
         self.settings.source_ms = s.source_ms.clone();
+        // The input pairs' links and the split channels' places (Audra's
+        // alone: the unit keeps neither). An unlinked AS/ADAT pair came
+        // back linked otherwise, its crossed cells read as part of a
+        // linked pair's fader.
+        self.settings.input_pair_link = s.input_pair_link.clone();
+        self.settings.split_place = s.split_place.clone();
+        // A split channel was read at open before its place was known
+        // (crossed cells as a place's, folded ones as Mono's are not told
+        // apart). With its place known: where the unit holds what the
+        // saved scene would write, with Mono or without (Mono is set after
+        // this), the scene's level is the real one; otherwise the cells
+        // read with the place.
+        for out in 0..self.profile.output_pair_count() {
+            for j in 4..self.inputs.len() {
+                let Some((src, ch, false)) = input_crosspoint_slot(j) else {
+                    continue;
+                };
+                if !self.split_active(src, ch, out) {
+                    continue;
+                }
+                let place = self.model_place(src, ch, out);
+                let sv = scene.inputs.get(j).and_then(|c| c.volumes.get(out).copied()).unwrap_or(0.0);
+                if self.cells_hold_scene(src, ch, out, sv, place) {
+                    self.inputs[j].volumes[out] = sv;
+                } else if let Some((v, _)) = self.read_crosspoint(src, ch, false, out, place) {
+                    // Read again now the pair's link is known: an
+                    // AS/ADAT channel read at open as linked (own plus
+                    // crossed) reads as a split one (never louder).
+                    self.inputs[j].volumes[out] = v;
+                }
+            }
+            for j in 0..self.playbacks.len() {
+                let Some((src, ch)) = playback_crosspoint_slot(j) else {
+                    continue;
+                };
+                if !self.split_active(src, ch, out) {
+                    continue;
+                }
+                let place = self.model_place(src, ch, out);
+                let sv = scene.playbacks.get(j).and_then(|c| c.volumes.get(out).copied()).unwrap_or(0.0);
+                if self.cells_hold_scene(src, ch, out, sv, place) {
+                    self.playbacks[j].volumes[out] = sv;
+                } else if let Some((v, _)) = self.read_crosspoint(src, ch, false, out, place) {
+                    // Read again now the pair's link is known: an
+                    // AS/ADAT channel read at open as linked (own plus
+                    // crossed) reads as a split one (never louder).
+                    self.playbacks[j].volumes[out] = v;
+                }
+            }
+        }
         // Widths (#7). A stereo source read right at open (own + crossed
         // is its fader whatever the width), but a linked AN pair's pans
         // came from the blended sides: where the unit holds what the saved
@@ -3469,10 +3791,10 @@ impl RmeDevice for BabyfacePro {
             };
             for out in 0..self.profile.output_pair_count() {
                 let (sv, sp) = (saved.volumes.get(out).copied().unwrap_or(0.0), saved.pans.get(out).copied().unwrap_or(0));
-                if self.crosspoint_matches(src, ch, true, out, sv, sp, sv) {
+                if self.crosspoint_matches(src, ch, true, out, sv, sp, sv, None) {
                     self.inputs[i].volumes[out] = sv;
                     self.inputs[i].pans[out] = sp;
-                } else if let Some((v, p)) = self.read_crosspoint(src, ch, true, out) {
+                } else if let Some((v, p)) = self.read_crosspoint(src, ch, true, out, None) {
                     if v > 0.0 {
                         self.inputs[i].volumes[out] = v;
                         self.inputs[i].pans[out] = p;
@@ -3663,6 +3985,34 @@ mod tests {
             }
             assert_eq!(xp_raw(xp_volume(xp_raw(v))), xp_raw(v), "stereo {v}");
         }
+    }
+
+    #[test]
+    fn split_channel_pan_matches_cap_pan6() {
+        // TotalMix's own cells for a split channel (cap_pan6):
+        // PB1 at 0 dB, own 0x000C / crossed 0x0026, and ADAT 3 at -11.6 dB.
+        let pb1 = 1.0;
+        for (pan, own, cross) in [(-100i8, 0x2000i64, 0i64), (0, 0x16A0, 0x16A0), (100, 0, 0x2000)] {
+            let (o, c) = split_cells(pb1, pan, false, false);
+            assert!((xp_raw(o) - own).abs() <= 1 && (xp_raw(c) - cross).abs() <= 1, "PB1 at {pan}: {:#x}/{:#x}", xp_raw(o), xp_raw(c));
+        }
+        let adat3 = xp_volume(0x0874);
+        for (pan, own, cross) in [(-100i8, 0x0874i64, 0i64), (0, 0x05FA, 0x05FA), (100, 0, 0x0874)] {
+            let (o, c) = split_cells(adat3, pan, false, false);
+            assert!((xp_raw(o) - own).abs() <= 1 && (xp_raw(c) - cross).abs() <= 1, "ADAT 3 at {pan}");
+        }
+        // Mid-sweep: TotalMix moves 0.45 degrees a step on a sin/cos curve,
+        // e.g. 0x1D90/0x0C3F and 0x0C3F/0x1D90 for PB1 (pan -50 and +50).
+        let (o, c) = split_cells(pb1, -50, false, false);
+        assert!((xp_raw(o) - 0x1D90).abs() <= 2 && (xp_raw(c) - 0x0C3F).abs() <= 2, "{:#x}/{:#x}", xp_raw(o), xp_raw(c));
+        // The right channel mirrors: at +100 (its fresh split) all on its own side.
+        assert_eq!(split_cells(pb1, 100, true, false), (1.0, split_cells(pb1, 100, true, false).1));
+        assert!(split_cells(pb1, 100, true, false).1.abs() < 1e-6);
+        // Silence is silence on both cells (mute, solo).
+        assert_eq!(split_cells(0.0, 30, false, false), (0.0, 0.0));
+        // Mono folds the two sides to their mean.
+        let (o, c) = split_cells(pb1, -100, false, true);
+        assert!((o - c).abs() < 1e-6);
     }
 
     #[test]

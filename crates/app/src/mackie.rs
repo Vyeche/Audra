@@ -251,7 +251,7 @@ pub fn handle_unit(state: &mut TuxMix, input: McuIn, unit: Unit) -> Vec<Message>
         McuIn::VPot(i, steps) => match strip(state, i) {
             Some(cid) if !matches!(cid, ChannelId::Output(_)) => {
                 let out = mix_of(state, cid);
-                let pan = state.device.pan(cid, out).unwrap_or(0) as i32;
+                let pan = crate::app::strip_pan(state, cid, out).unwrap_or(0) as i32;
                 let new = (pan + steps as i32 * 4).clamp(-100, 100) as i8;
                 vec![Message::PanChanged(cid, out, new)]
             }
@@ -481,7 +481,7 @@ pub fn frame_unit(state: &TuxMix, unit: Unit) -> Frame {
         light(note::MUTE + i as u8, crate::app::channel_is_muted(state, cid));
         light(note::SELECT + i as u8, state.selected.contains(&cid));
         if !matches!(cid, ChannelId::Output(_)) {
-            f.rings[i] = ring_for_pan(state.device.pan(cid, out).unwrap_or(0));
+            f.rings[i] = ring_for_pan(crate::app::strip_pan(state, cid, out).unwrap_or(0));
         }
         names.push(crate::app::short_label(&crate::app::strip_display_name(state, cid)).to_string());
         values.push(if level > 0.0 { crate::app::db_number(level) } else { "-inf".into() });

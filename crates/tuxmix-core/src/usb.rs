@@ -332,6 +332,7 @@ impl BabyfaceProUsb {
             input_link: true,
             output_link: Vec::new(),
             input_pair_link: Vec::new(),
+            split_place: Default::default(),
         };
         let mut dev = Self {
             dev,

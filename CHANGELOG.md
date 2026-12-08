@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.7 — early preview (2026-12-07)
+
+TotalMix's own preset files open in Audra, a split channel can sit anywhere between your speakers, and Room EQ gets friendlier.
+
+- **Open TotalMix presets:** Import EQ preset reads TotalMix FX's `.tmeq` files, and the Reverb and Echo preset menus gain **Open a TotalMix preset…** for `.tmrv` and `.tmeo`. An imported preset never switches an effect on, comes in at no more than 0 dB, and never replaces a preset of yours. A file Audra can't read safely is refused in plain words, and nothing changes.
+- **Pan on a split channel:** split a playback pair, or unlink an optical pair, and each channel's knob places it between the two speakers, each mix its own, at −3 dB a side in the centre (as TotalMix). It starts on its own side; a double-click puts it back; snapshots keep it; Cue plays the cued mix's.
+- **EQ on the optical channels:** AS 1/2 and ADAT 3/4 get an EQ, inputs and outputs (ADAT 5 to 8 follow once TotalMix has been recorded using them).
+- **Room EQ for a newcomer:** five starting points (Less boomy bass, Speakers near a wall, Desk speakers, Less harsh, Brighter), and what's playing drawn behind the curve, so you can see what a band does.
+- **Clearer:** clicking a strip's gain number opens its drawer with the gain knob ringed; the scroll bookmarks say what they are; on a narrow window the device chip drops "Proprietary" before the name.
+- **Safer:** while Cue, Talkback or Speaker B is on, Audra's regular check of the unit no longer takes the levels they play as your own mix.
+- **Steadier checks:** the tests run on Ubuntu 26.04 too, and outside pull requests that touch the checks get a second look.
+
 ## 0.1.6 — early preview (2026-11-30)
 
 Ready for contributors: you don't need a Babyface to help, the helper can be a figure you draw, and the cat gets livelier.
