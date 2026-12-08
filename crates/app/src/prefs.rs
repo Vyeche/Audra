@@ -234,6 +234,9 @@ pub struct Prefs {
     pub over_samples: Option<u8>,
     /// The scroll location markers, two per strip row, when any is stored.
     pub scroll_marks: Option<[[Option<f32>; 2]; 3]>,
+    /// The strip at the left edge of each marker's spot, so the marker can
+    /// say where it goes, when any is stored.
+    pub scroll_mark_strips: Option<[[Option<tuxmix_core::ChannelId>; 2]; 3]>,
     /// Key Commands (F4 to F8, the unit's DIM), when changed.
     pub key_commands: Option<[crate::keycommands::KeyAction; 6]>,
     /// `Some(true)` in the free Routing Mode.
@@ -581,6 +584,7 @@ mod tests {
             rms_plus3: Some(true),
             over_samples: Some(3),
             scroll_marks: Some([[Some(120.0), None], [None, None], [None, Some(40.0)]]),
+            scroll_mark_strips: Some([[Some(tuxmix_core::ChannelId::Input(2)), None], [None, None], [None, Some(tuxmix_core::ChannelId::Output(4))]]),
             key_commands: Some([crate::keycommands::KeyAction::Talkback; 6]),
             free_routing: Some(true),
             midi_enabled: Some(true),

@@ -52,6 +52,26 @@ pub fn fresh() -> RoomEqParams {
     RoomEqParams { on: false, sides: [side, side] }
 }
 
+/// Starting points in plain words (the owner: "for a brand
+/// new user it feels hard to use cos I dont know what I'm doing. It would
+/// help to have some presets"). Each sets a few gentle bands from fresh;
+/// the speakers' delay and level, and on or off, stay as they are. All but
+/// one only cut; "Brighter" lifts +2.5 dB, well under the +6 dB cap.
+pub struct Preset {
+    pub name: &'static str,
+    pub says: &'static str,
+    /// (band slot, kind, Hz, dB, Q).
+    pub bands: &'static [(usize, BandKind, f32, f32, f32)],
+}
+
+pub const PRESETS: [Preset; 5] = [
+    Preset { name: "Less boomy bass", says: "Takes a little off the bass around 100 Hz, where small rooms usually boom. Replaces your bands.", bands: &[(1, BandKind::Peak, 100.0, -4.0, 1.4), (0, BandKind::Peak, 55.0, -2.0, 1.4)] },
+    Preset { name: "Near a wall", says: "Speakers close to a wall sound thick in the low end: eases all of it. Replaces your bands.", bands: &[(0, BandKind::LowShelf, 150.0, -3.0, 0.71)] },
+    Preset { name: "On a desk", says: "Speakers on a desk get a muddy boom from it: clears it. Replaces your bands.", bands: &[(1, BandKind::LowShelf, 120.0, -2.0, 0.71), (2, BandKind::Peak, 250.0, -2.5, 1.4)] },
+    Preset { name: "Less harsh", says: "Bright, tiring highs: softens them around 3 kHz. Replaces your bands.", bands: &[(6, BandKind::Peak, 3200.0, -3.0, 1.2)] },
+    Preset { name: "Brighter", says: "Dull speakers or a soft room: a little more air above 8 kHz. Replaces your bands.", bands: &[(7, BandKind::HighShelf, 8000.0, 2.5, 0.71)] },
+];
+
 /// Which speaker the page edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Sides {
@@ -94,6 +114,10 @@ pub enum RoomMsg {
     /// Every band off and the speakers' delay and level back to none (on
     /// stays as it is; it glides there).
     Flat,
+    /// A starting point (`PRESETS`) on the speakers being edited.
+    Preset(usize),
+    /// Back to the bands from before the first preset (`room_eq_before_preset`).
+    BackFromPreset,
 }
 
 /// Main's pair: its first output channel.
@@ -197,6 +221,27 @@ pub fn update(state: &mut TuxMix, msg: RoomMsg) {
             let on = p.on;
             *p = RoomEqParams { on, ..fresh() };
         }
+        RoomMsg::BackFromPreset => {
+            if let Some(before) = state.room_eq_before_preset.take() {
+                let on = p.on;
+                *p = RoomEqParams { on, ..before };
+            }
+        }
+        RoomMsg::Preset(i) => {
+            if let Some(preset) = PRESETS.get(i) {
+                if state.room_eq_before_preset.is_none() {
+                    state.room_eq_before_preset = Some(*p);
+                }
+                let start = fresh().sides[0].bands;
+                for &s in sides {
+                    p.sides[s].bands = start;
+                    for &(slot, kind, hz, db, q) in preset.bands {
+                        p.sides[s].bands[slot.min(ROOM_BANDS - 1)] = RoomBand { on: true, kind, freq_hz: hz, gain_db: db, q };
+                    }
+                }
+                state.room_eq_band = preset.bands.first().map_or(0, |b| b.0).min(ROOM_BANDS - 1);
+            }
+        }
     }
     state.room_eq = state.room_eq.sanitized();
     state.prefs_dirty = true;
@@ -209,7 +254,7 @@ pub fn sound(state: &TuxMix, msg: &RoomMsg) -> Option<crate::sounds::Sound> {
     match msg {
         RoomMsg::Power(false) if off_asks(state) => Some(Sound::Arm),
         RoomMsg::Power(on) | RoomMsg::BandOn(on) => Some(if *on { Sound::On } else { Sound::Off }),
-        RoomMsg::Sides(_) | RoomMsg::Pick(_) | RoomMsg::Kind(_) | RoomMsg::Flat => Some(Sound::Tap),
+        RoomMsg::Sides(_) | RoomMsg::Pick(_) | RoomMsg::Kind(_) | RoomMsg::Flat | RoomMsg::Preset(_) | RoomMsg::BackFromPreset => Some(Sound::Tap),
         _ => None,
     }
 }
@@ -221,7 +266,7 @@ fn status(state: &TuxMix) -> (String, bool) {
         return ("Off: what the computer plays reaches your speakers as it is.".into(), false);
     }
     if state.device.is_mock() {
-        return ("In the simulation nothing plays; your settings are kept.".into(), false);
+        return ("In the simulation nothing really plays (the grey is a stand-in sound); your settings are kept.".into(), false);
     }
     let out = state.dyn_outs.get(&main_left(state));
     // Failed, the loop is cleared for its retry: its reason stays (the
@@ -304,8 +349,41 @@ pub fn panel(state: &TuxMix) -> Element<'_, Message> {
             sm(&format!("Turned down {:.1} dB overall, so no frequency gets more than 6 dB louder.", boost - MAX_BOOST_DB)).color(theme::muted()),
         );
     }
+    // Starting points, for someone new to EQ.
+    let mut presets = row![sm("Start from").color(theme::text_sec())].spacing(theme::SPACE_SM * scale).align_y(iced::Alignment::Center);
+    for (i, preset) in PRESETS.iter().enumerate() {
+        presets = presets.push(crate::widgets::strip::hint(small(preset.name.into(), false, Message::RoomEq(RoomMsg::Preset(i))), preset.says, scale));
+    }
+    body = body.push(presets.wrap().vertical_spacing(theme::SPACE_SM * scale));
+    // After a preset: where it went, whether it's heard, and the way back
+    // (Fable's review).
+    if state.room_eq_before_preset.is_some() {
+        let where_ = match state.room_eq_sides {
+            Sides::Both => "Set on both speakers.",
+            Sides::Left => "Set on the left speaker only.",
+            Sides::Right => "Set on the right speaker only.",
+        };
+        let heard = if p.on { "" } else { " Switch Room EQ on to hear it." };
+        body = body.push(
+            row![
+                sm(&format!("{where_}{heard}")).color(theme::text_sec()).width(Length::Fill),
+                small("Back to what I had".into(), false, Message::RoomEq(RoomMsg::BackFromPreset)),
+            ]
+            .spacing(theme::SPACE_SM * scale)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    // What's playing, grey behind the curves, so a band shows what it lifts
+    // or dips ("see a wave coming through of music"). One line
+    // always, so the plot doesn't jump; silence counts as nothing playing
+    // (a quiet sink still sends zeros).
+    let spectrum = crate::live_spectrum::columns_for(state, ChannelId::Output(main_left(state)));
+    let playing = spectrum.as_ref().is_some_and(|c| c.iter().copied().fold(f32::MIN, f32::max) > -80.0);
     body = body.push(
-        canvas::Canvas::new(Plot { params: p, selected: (shown, band_i), both: state.room_eq_sides == Sides::Both, scale })
+        sm(if playing { "Grey: what's playing to Main now." } else { "Play some music to Main to see its sound behind the curve." }).color(theme::muted()),
+    );
+    body = body.push(
+        canvas::Canvas::new(Plot { params: p, selected: (shown, band_i), both: state.room_eq_sides == Sides::Both, spectrum, scale })
             .width(Length::Fill)
             .height(Length::Fixed(PLOT_H * scale)),
     );
@@ -446,6 +524,9 @@ struct Plot {
     params: RoomEqParams,
     selected: (usize, usize),
     both: bool,
+    /// What's playing to Main (`live_spectrum`): dB per column, log spaced
+    /// over 20 Hz to 20 kHz, as this plot's axis.
+    spectrum: Option<Vec<f32>>,
     scale: f32,
 }
 
@@ -458,6 +539,23 @@ impl<M> canvas::Program<M> for Plot {
         let screen = crate::widgets::eq_plot::SCREEN;
         let ink = crate::widgets::eq_plot::SCREEN_INK;
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), screen);
+        // What's playing, grey from the floor, on its own scale (-90 dBFS
+        // at the foot to -10 at the top), as the EQ panel draws it.
+        if let Some(cols) = self.spectrum.as_ref().filter(|c| c.len() >= 2) {
+            let n = cols.len() as f32;
+            let (top_db, foot_db) = (-10.0f32, -90.0f32);
+            let sy = |db: f32| bounds.height * ((top_db - db.clamp(foot_db, top_db)) / (top_db - foot_db));
+            let sx = |i: usize| bounds.width * (i as f32 + 0.5) / n;
+            let shape = Path::new(|b| {
+                b.move_to(Point::new(0.0, bounds.height));
+                for (i, db) in cols.iter().enumerate() {
+                    b.line_to(Point::new(sx(i), sy(*db)));
+                }
+                b.line_to(Point::new(bounds.width, bounds.height));
+                b.close();
+            });
+            frame.fill(&shape, Color { a: 0.16, ..Color::WHITE });
+        }
         let (lo, hi) = PLOT_DB;
         let x_of = |hz: f32| bounds.width * (hz / MIN_HZ).log10() / (MAX_HZ / MIN_HZ).log10();
         let y_of = |db: f32| bounds.height * (hi - db.clamp(lo, hi)) / (hi - lo);
@@ -548,6 +646,53 @@ mod tests {
         update(&mut state, RoomMsg::Flat);
         assert!(state.room_eq.on);
         assert!(state.room_eq.sides.iter().all(|s| s.bands.iter().all(|b| !b.on)));
+    }
+
+    /// A preset sets its bands from fresh on the speakers being edited,
+    /// keeps their delay, level and on/off, and never passes the boost cap.
+    #[test]
+    fn presets_set_bands_only_and_stay_under_the_cap() {
+        let mut state = crate::app::new(true, None, None);
+        state.room_eq = fresh();
+        update(&mut state, RoomMsg::Delay(1.5));
+        update(&mut state, RoomMsg::Trim(-2.0));
+        update(&mut state, RoomMsg::Pick(5));
+        update(&mut state, RoomMsg::Gain(4.0));
+        for (i, preset) in PRESETS.iter().enumerate() {
+            update(&mut state, RoomMsg::Preset(i));
+            for s in 0..2 {
+                let side = state.room_eq.sides[s];
+                assert_eq!(side.delay_ms, 1.5, "{}: delay kept", preset.name);
+                assert_eq!(side.trim_db, -2.0, "{}: level kept", preset.name);
+                let on = side.bands.iter().filter(|b| b.on).count();
+                assert_eq!(on, preset.bands.len(), "{}: only its bands (band 6's +4 dB cleared)", preset.name);
+            }
+            assert!(!state.room_eq.on, "{}: on/off untouched", preset.name);
+            let boost = audra_fx::room_eq::max_boost_db(&state.room_eq, 48_000.0) as f32;
+            assert!(boost <= MAX_BOOST_DB, "{}: {boost} dB", preset.name);
+        }
+        // One speaker alone: the other keeps its bands.
+        update(&mut state, RoomMsg::Sides(Sides::Right));
+        update(&mut state, RoomMsg::Preset(0));
+        assert_ne!(state.room_eq.sides[0].bands, state.room_eq.sides[1].bands);
+    }
+
+    /// "Back to what I had" returns the bands from before the first preset,
+    /// however many presets came after, and keeps on/off as it is now.
+    #[test]
+    fn back_from_a_preset_returns_the_hand_tuned_bands() {
+        let mut state = crate::app::new(true, None, None);
+        state.room_eq = fresh();
+        update(&mut state, RoomMsg::Pick(3));
+        update(&mut state, RoomMsg::Gain(-5.0));
+        let tuned = state.room_eq;
+        update(&mut state, RoomMsg::Preset(0));
+        update(&mut state, RoomMsg::Preset(4));
+        update(&mut state, RoomMsg::Power(true));
+        update(&mut state, RoomMsg::BackFromPreset);
+        assert_eq!(state.room_eq.sides, tuned.sides);
+        assert!(state.room_eq.on, "on stays as it is now");
+        assert!(state.room_eq_before_preset.is_none());
     }
 
     #[test]

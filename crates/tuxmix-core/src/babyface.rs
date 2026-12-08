@@ -177,6 +177,22 @@ fn eq_strip_name(idx: usize) -> Option<&'static str> {
     }
 }
 
+/// The ALSA strip name for input `idx`'s EQ controls: AN1-IN4 have the
+/// driver's own; with "DSP Block" AS 1/2 and ADAT 3/4 have one too
+/// (TotalMix sends them the same message on their own channel byte,
+/// cap_eq7), with no driver control, only Audra's message (`eq_selem`
+/// gives None for every name then anyway).
+fn input_eq_strip(idx: usize, audra_eq: bool, inputs: usize) -> Option<&'static str> {
+    eq_strip_name(idx).or_else(|| (audra_eq && idx < inputs.min(EQ_CHANNELS)).then_some(""))
+}
+
+/// Inputs and outputs from 0 whose EQ channel byte TotalMix was captured
+/// sending (cap_eq7): inputs to ADAT 4 (0x07), outputs to ADAT 4 out
+/// (0x17). ADAT 5-8 would follow at 0x08-0x0B and 0x18-0x1B, but that is a
+/// guess, and a wrong one would put an EQ on some other DSP channel (both
+/// reviews): they wait for a capture.
+const EQ_CHANNELS: usize = 8;
+
 /// One of the driver's input-EQ controls, or None once Audra computes the
 /// EQ itself ("DSP Block"): then the driver's strips stay off and only the
 /// model and Audra's message change.
@@ -850,6 +866,11 @@ impl BabyfacePro {
         Ok(())
     }
 
+    /// [`input_eq_strip`] for this device, or the error a setter returns.
+    fn eq_strip(&self, idx: usize) -> Result<&'static str, Error> {
+        input_eq_strip(idx, self.dsp_block, self.inputs.len()).ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))
+    }
+
     /// The rate the unit runs at: the open stream's, else the last one seen.
     fn stream_rate(&self) -> u32 {
         let card = self.mixer.card_name().trim_start_matches("hw:").to_string();
@@ -865,16 +886,19 @@ impl BabyfacePro {
         self.eq_rate.get()
     }
 
-    /// Sends one channel's EQ as Audra holds it (inputs AN1-IN4, outputs
-    /// Main/Phones/AS); nothing for a channel with none.
+    /// Sends one channel's EQ as Audra holds it; nothing for a channel
+    /// with none (ADAT 5-8, see [`EQ_CHANNELS`]).
     fn upload_eq(&self, ch: crate::eq_block::EqChannel) -> Result<(), Error> {
         use crate::eq_block::EqChannel;
         if !self.dsp_block {
             return Ok(());
         }
+        // Never a channel byte that wasn't captured, whatever a saved mix
+        // holds (Fable's recheck of 89e616a).
         let eq = match ch {
-            EqChannel::Input(i) => self.inputs.get(i).and_then(|c| c.eq),
-            EqChannel::Output(o) => self.settings.output_eq_of(o),
+            EqChannel::Input(i) if i < EQ_CHANNELS => self.inputs.get(i).and_then(|c| c.eq),
+            EqChannel::Output(o) if o < EQ_CHANNELS => self.settings.output_eq_of(o),
+            _ => None,
         };
         let Some(eq) = eq else {
             return Ok(());
@@ -888,7 +912,7 @@ impl BabyfacePro {
     /// or a rate change.
     fn resend_eq(&self) {
         use crate::eq_block::EqChannel;
-        for i in 0..4 {
+        for i in 0..self.inputs.len() {
             let _ = self.upload_eq(EqChannel::Input(i));
         }
         for o in 0..self.settings.output_eq.len() {
@@ -2062,6 +2086,11 @@ impl RmeDevice for BabyfacePro {
                     let _ = selem.set_playback_switch(SelemChannelId::mono(), 0);
                 }
             }
+            // AS 1/2 and ADAT have no driver strip: their EQ starts off and
+            // flat, as the unit has it after power-on.
+            for inp in device.inputs.iter_mut().take(EQ_CHANNELS).skip(4) {
+                inp.eq.get_or_insert_with(InputEq::default);
+            }
             device.resend_eq();
         }
         Ok(device)
@@ -2523,8 +2552,7 @@ impl RmeDevice for BabyfacePro {
 
     fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
+        let strip = self.eq_strip(idx)?;
         let inp = self
             .inputs
             .get_mut(idx)
@@ -2536,6 +2564,26 @@ impl RmeDevice for BabyfacePro {
         self.upload_eq(crate::eq_block::EqChannel::Input(idx))
     }
 
+    fn set_input_eq(&mut self, idx: usize, eq: InputEq) -> Result<(), Error> {
+        if !self.dsp_block {
+            // The driver's own strips: one control at a time.
+            self.set_eq_enabled(idx, eq.enabled)?;
+            for (b, band) in eq.bands.iter().enumerate() {
+                self.set_eq_band_type(idx, b, band.band_type)?;
+                self.set_eq_band_freq(idx, b, band.freq_hz)?;
+                self.set_eq_band_q(idx, b, band.q)?;
+                self.set_eq_band_gain(idx, b, band.gain_db)?;
+            }
+            self.set_eq_low_cut_freq(idx, eq.low_cut_freq_hz)?;
+            return self.set_eq_low_cut_slope(idx, eq.low_cut_slope_db_oct);
+        }
+        self.eq_strip(idx)?;
+        let mut eq = eq;
+        crate::scene::safe_eq(&mut eq);
+        self.inputs[idx].eq = Some(eq);
+        self.upload_eq(crate::eq_block::EqChannel::Input(idx))
+    }
+
     fn set_eq_band_type(
         &mut self,
         idx: usize,
@@ -2543,8 +2591,7 @@ impl RmeDevice for BabyfacePro {
         band_type: EqBandType,
     ) -> Result<(), Error> {
         self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
+        let strip = self.eq_strip(idx)?;
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {}", band)));
         }
@@ -2562,8 +2609,7 @@ impl RmeDevice for BabyfacePro {
 
     fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
         self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
+        let strip = self.eq_strip(idx)?;
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {}", band)));
         }
@@ -2582,8 +2628,7 @@ impl RmeDevice for BabyfacePro {
 
     fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
         self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
+        let strip = self.eq_strip(idx)?;
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {}", band)));
         }
@@ -2602,8 +2647,7 @@ impl RmeDevice for BabyfacePro {
 
     fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
         self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
+        let strip = self.eq_strip(idx)?;
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {}", band)));
         }
@@ -2622,8 +2666,7 @@ impl RmeDevice for BabyfacePro {
 
     fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
         self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
+        let strip = self.eq_strip(idx)?;
         let clamped = freq_hz.min(20_000);
         let inp = self
             .inputs
@@ -2639,8 +2682,7 @@ impl RmeDevice for BabyfacePro {
 
     fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
         self.require_proprietary("EQ")?;
-        let strip = eq_strip_name(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {} has no EQ", idx)))?;
+        let strip = self.eq_strip(idx)?;
         let inp = self
             .inputs
             .get_mut(idx)
@@ -2976,7 +3018,8 @@ impl RmeDevice for BabyfacePro {
     }
 
     fn can_output_eq(&self, ch: usize) -> bool {
-        self.dsp_block && ch < 6
+        // Main 0x10/0x11, Phones, AS, ADAT 3/4 0x16/0x17.
+        self.dsp_block && ch < EQ_CHANNELS.min(self.profile.output_pair_count() * 2)
     }
 
     fn can_source_ms(&self, channel: ChannelId) -> bool {
@@ -3010,7 +3053,7 @@ impl RmeDevice for BabyfacePro {
 
     fn set_output_eq(&mut self, ch: usize, eq: InputEq) -> Result<(), Error> {
         if !self.can_output_eq(ch) {
-            return Err(Error::InvalidChannel(format!("Output {ch} has no EQ here (the Babyface driver from 2026-11-09 has Main, Phones and AS 1/2)")));
+            return Err(Error::InvalidChannel(format!("Output {ch} has no EQ here (it needs the Babyface driver from 2026-11-09)")));
         }
         self.settings.keep_output_eq(ch, eq);
         self.upload_eq(crate::eq_block::EqChannel::Output(ch))
@@ -3324,6 +3367,12 @@ impl RmeDevice for BabyfacePro {
                 || !self.settings.source_ms.is_empty();
             let _ = self.reassert_output(pair, None, had);
         }
+        // A linked pair's right channel as its left.
+        for pair in 0..self.inputs.len() / 2 {
+            if self.input_pair_linked(pair) {
+                let _ = self.align_pair_eq(pair);
+            }
+        }
         self.resend_eq();
         Ok(())
     }
@@ -3432,10 +3481,19 @@ impl RmeDevice for BabyfacePro {
             }
         }
         if self.dsp_block {
-            for (mine, saved) in self.inputs.iter_mut().zip(&scene.inputs).take(4) {
-                if saved.eq.is_some() {
-                    mine.eq = saved.eq;
+            // Only where this unit has an EQ (an auto scene from a build that
+            // opened ADAT 5-8 holds theirs), clamped as any scene's.
+            for (mine, saved) in self.inputs.iter_mut().zip(&scene.inputs) {
+                if let (Some(_), Some(mut eq)) = (mine.eq, saved.eq) {
+                    crate::scene::safe_eq(&mut eq);
+                    mine.eq = Some(eq);
                 }
+            }
+            self.settings.output_eq.truncate(EQ_CHANNELS);
+        }
+        for pair in 0..self.inputs.len() / 2 {
+            if self.input_pair_linked(pair) {
+                let _ = self.align_pair_eq(pair);
             }
         }
         // Every output's cells once, processing on or off: after a crash

@@ -6,10 +6,10 @@
 //!
 //! | Bytes | Meaning |
 //! |---|---|
-//! | 0 | an input's channel; on an output 0x02 (left) or 0x03 (right) |
+//! | 0 | AN1 0x00, AN2 0x01; every other channel 0x02 (left) or 0x03 (right) of its pair |
 //! | 1 | the low cut's stages, one bit each (0x03 = 12 dB/oct), while it's on |
 //! | 2 | the channel: inputs from 0x00 (AN1), outputs from 0x10 (Main) |
-//! | 3 | 0x80 while the EQ is on |
+//! | 3 | 0x80 while the EQ is on (TotalMix also sets it for the low cut alone, with the EQ off, cap_eq7; Audra sends the low cut only with the EQ on) |
 //! | words 1–12 | per band `[a1/a0, a2/a0, b1/b0, b2/b0]`, signed Q4.27, all zero for a flat band |
 //! | word 13 | the product of every active band's b0/a0 |
 //! | word 14 | the low cut's coefficient, 0x04000000 when it's off |
@@ -39,10 +39,15 @@ pub enum EqChannel {
 }
 
 impl EqChannel {
-    /// Bytes 0 and 2 of its message.
+    /// Bytes 0 and 2 of its message. Byte 0 is the side of the pair
+    /// (0x02 left, 0x03 right) on every channel TotalMix was captured on
+    /// but the two mic inputs, which carry their own index (cap_eq7: AS 1/2
+    /// and ADAT 3/4 in `02 00 04`/`03 00 05`, `02 00 06`/`03 00 07`; IN3/4's
+    /// 0x02/0x03 is both).
     fn header(self) -> (u8, u8) {
         match self {
-            EqChannel::Input(i) => (i as u8, i as u8),
+            EqChannel::Input(i) if i < 2 => (i as u8, i as u8),
+            EqChannel::Input(i) => (0x02 + (i as u8 & 1), i as u8),
             EqChannel::Output(o) => (0x02 + (o as u8 & 1), 0x10 + o as u8),
         }
     }
@@ -222,5 +227,46 @@ mod tests {
         want[0x37] = 0x08;
         want[0x3B] = 0x04;
         assert_eq!(off, want);
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// TotalMix's messages for AS 1/2, ADAT 3/4 in and ADAT 3/4
+    /// out (`references/usbcap/cap_eq7.pcap.zip`, 44.1 kHz): band 1, a low
+    /// shelf at 80 Hz, Q 1.0, raised to +6 dB, on the right channel of each.
+    #[test]
+    fn as_and_adat_messages_match_cap_eq7() {
+        let mut eq = InputEq { enabled: true, low_cut_freq_hz: 0, ..Default::default() };
+        eq.bands[0] = EqBand { band_type: EqBandType::LowShelf, freq_hz: 80, q: 1.0, gain_db: 6.0 };
+        let words = "18bc13f0e873ec0701ee1bf09471e4070000000000000000000000000000000000000000000000000000000000000000211404080000000400000000";
+        for (ch, head) in [(EqChannel::Input(5), "03000580"), (EqChannel::Input(7), "03000780"), (EqChannel::Output(7), "03001780")] {
+            let got = eq_block(ch, &eq, 44_100);
+            let want = hex(&format!("{head}{words}"));
+            // TotalMix rounds a few steps of 2^-27 apart (it computes in single
+            // precision): 16 steps is about 1e-7, far below anything audible.
+            assert_eq!(&got[..4], &want[..4], "{ch:?}'s header");
+            for k in 1..16 {
+                let g = i32::from_le_bytes(got[k * 4..k * 4 + 4].try_into().unwrap());
+                let w = i32::from_le_bytes(want[k * 4..k * 4 + 4].try_into().unwrap());
+                assert!((g - w).abs() <= 16, "{ch:?} word {k}: {g:#x} vs TotalMix's {w:#x}");
+            }
+        }
+        // The left channels: 0x02, on their own channel byte.
+        assert_eq!(&eq_block(EqChannel::Input(4), &eq, 44_100)[..4], &[0x02, 0x00, 0x04, 0x80]);
+        assert_eq!(&eq_block(EqChannel::Input(6), &eq, 44_100)[..4], &[0x02, 0x00, 0x06, 0x80]);
+        assert_eq!(&eq_block(EqChannel::Output(6), &eq, 44_100)[..4], &[0x02, 0x00, 0x16, 0x80]);
+        // The mic inputs keep their own index (the driver's, heard on AN1).
+        assert_eq!(&eq_block(EqChannel::Input(1), &eq, 44_100)[..4], &[0x01, 0x00, 0x01, 0x80]);
+        // AS 2's low cut, flat bands: the stages byte and word 14 as captured
+        // (20 Hz at 12, 24 and 6 dB/oct, then 30 Hz at 12).
+        let flat = InputEq { enabled: true, ..Default::default() };
+        for (hz, slope, stages, word) in [(20u16, 12u8, 0x03u8, 0x0003_D0B9u32), (20, 24, 0x0F, 0x0002_A9DA), (20, 6, 0x01, 0x0005_D1B8), (30, 12, 0x03, 0x0005_B7B9)] {
+            let b = eq_block(EqChannel::Input(5), &InputEq { low_cut_freq_hz: hz, low_cut_slope_db_oct: slope, ..flat }, 44_100);
+            assert_eq!(&b[..4], &[0x03, stages, 0x05, 0x80], "{hz} Hz {slope} dB/oct");
+            let got = f64::from(u32::from_le_bytes(b[0x38..0x3C].try_into().unwrap()));
+            assert!((got - f64::from(word)).abs() / f64::from(word) < 0.003, "{hz} Hz {slope}: {got} vs {word:#x}");
+        }
     }
 }
