@@ -106,7 +106,7 @@ Early and personal: version 0.1.5, tested on one machine (Pop!_OS 24.04, kernel 
 - Snapshots you can name and save to a file (and which can leave Main and Phones alone), groups, layouts that collapse and hide channels (they keep playing), and workspaces that hold the whole setup (30 quick slots, or a file). On a tall column the snapshots are one named list with Store under it, where TotalMix keeps them; on a shorter one they are TotalMix's row of eight keys with Store, and the column's pages open as cards beside it.
 - Reverb and Echo, Audra's own, run on the computer as the unit expects (it has no effects processor of its own): ten reverb types and three echoes, each with its knobs, a send from AN1/2, a return in every output, and Mute FX in the Control Room. See [Reverb and Echo](#reverb-and-echo).
 - Lock the mix from the top bar.
-- Scroll markers for rows wider than the window.
+- Scroll marks for rows wider than the window: "+ Mark" remembers a spot, then names the strip it goes back to.
 - Ten colour themes (Audra, Daylight, Graphite, Slate, High contrast, Midnight, Crimson, Monokai, Nord, Solarized), one click away in the View page and in Settings → Look, a setting that fades from a day theme to a night theme by the clock, and themes of your own from simple JSON files.
 - Controls that look and feel like hardware: turned knobs, metal fader caps in a lane, LED-ladder meters, joined M|S keys that show their colour before they light.
 - Optional animations and UI sounds that give feedback: faders glide on a recall, controls splash when they land on 0 dB or the centre, keys warm up and cool down, and distinct sounds for kept, refused and disarmed.
