@@ -17,7 +17,7 @@ What it checks, and how it differs from Terminal Launcher's:
   writes into /etc /usr /opt /var /boot), except the few that install the
   driver and run as root by design (ROOT_OK);
 - workflows pin every action to a full commit, and pull_request_target only
-  in tripwire.yml, without a checkout.
+  in tripwire.yml and welcome.yml, without a checkout.
 Not here: the run-permission rule (totalMix-hygiene.sh refuses a 755 file
 going to 644, since Audra runs its scripts through bash and python3), and an
 import allow-list (Audra is Rust: new crates show in Cargo.toml and
@@ -121,7 +121,9 @@ report("scripts stay per user (no sudo, no download piped into a shell, no syste
        "only the driver's install scripts run as root; keep the rest under the user's own folders")
 
 # Workflows: every action pinned to a full commit; pull_request_target only
-# in the tripwire, which never checks out a pull request's code.
+# in the tripwire and the welcome note (it has to comment on forks' pull
+# requests), neither of which ever checks out a pull request's code.
+TARGET_OK = {".github/workflows/tripwire.yml", ".github/workflows/welcome.yml"}
 hits = []
 for mode, f in regular:
     if re.match(r"^\.github/workflows/.+\.ya?ml$", f):
@@ -131,8 +133,8 @@ for mode, f in regular:
             if m and not m.group(1).startswith("./") and not re.search(r"@[0-9a-f]{40}$", m.group(1)):
                 hits.append(f"{f}:{n}: {m.group(1)} isn't pinned to a full commit SHA")
         code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-        if "pull_request_target" in code and (f != ".github/workflows/tripwire.yml" or "actions/checkout" in code):
-            hits.append(f"{f}: pull_request_target (only tripwire.yml may use it, without a checkout)")
+        if "pull_request_target" in code and (f not in TARGET_OK or "actions/checkout" in code):
+            hits.append(f"{f}: pull_request_target (only tripwire.yml and welcome.yml may use it, without a checkout)")
 report("workflows pin every action and keep pull request code away from secrets", hits,
        "pin actions to a commit SHA; use pull_request")
 sys.exit(fails)

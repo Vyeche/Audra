@@ -1,0 +1,27 @@
+# Release Drafter (2026-12-09): keeps a
+# draft of the next release, from the pull requests merged here and their
+# labels. It only drafts: CHANGELOG.md stays the source of a release's
+# notes. At release time the maintainer replaces the draft's text with the
+# version's CHANGELOG entry, then publishes it as a pre-release.
+name: Release Drafter
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# Two quick merges run one after the other, so they can't make two drafts.
+concurrency:
+  group: release-drafter
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea  # v7.11.0

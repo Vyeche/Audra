@@ -1,0 +1,76 @@
+# Welcome (2026-12-09): a friendly note on
+# someone's first issue or first pull request here.
+#
+# Not actions/first-interaction: its v3.1.0 counts every pull request in the
+# repository, not the author's own (actions/first-interaction#402), so it
+# would greet the sync and Dependabot pull requests each time. This step
+# counts the author's own issues or pull requests with GitHub's search and
+# comments only on their first; the project's own people and bots are
+# skipped.
+#
+# Why pull_request_target: a pull request from a fork gets no token that
+# can comment, so this runs as the file is on main, with a token that can.
+# That's only safe because this job never checks out or runs the pull
+# request's code: it reads the author's name from the event and posts one of
+# the two fixed messages below. Event text only ever reaches the script as
+# environment variables, never inside it. Keep it that way
+# (totalMix-odd-things.py fails if this file gains a checkout). The
+# repository's Actions policy allows pull_request_target and issues for this
+# file and tripwire.yml (Settings → Actions → Policies).
+name: Welcome
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  welcome:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+        github.event.pull_request.author_association || github.event.issue.author_association)
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Greet a first issue or pull request
+        # A failed search posts nothing; no red mark on a newcomer's first one.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          AUTHOR: ${{ github.event.pull_request.user.login || github.event.issue.user.login }}
+          NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          KIND: ${{ github.event_name == 'issues' && 'issue' || 'pr' }}
+          ISSUE_MESSAGE: >-
+            Thanks for opening your first issue on Audra! A maintainer will read it soon.
+            For a bug, these help a lot: the Audra version (top left of the window), your
+            Babyface model (Audra is made for the Pro FS, and only the Pro FS has been tried)
+            and its mode (Audra needs the regular USB mode, not Class Compliant), the driver
+            version (`dkms status`), your distribution and kernel, and the steps to see it.
+            If it could play a sudden loud sound or send an open mic somewhere, say so in
+            the title: we look at those first. For a security hole, please report it
+            privately instead (see SECURITY.md).
+          PR_MESSAGE: >-
+            Thanks for your first pull request to Audra! A maintainer will review it. The
+            checks start once a maintainer approves them, which is normal for a first pull
+            request. If you could, say whether you tried it on a Babyface Pro FS or on the
+            simulated device. If it changes files under .github/ or tools/checks/, install.sh
+            or packaging/, the Tripwire also waits for a maintainer's look. That's normal too.
+        run: |
+          set -o pipefail
+          # The author's other issues or pull requests here, this one left out by its number,
+          # so it doesn't matter whether search has indexed it yet. One page is plenty: any at
+          # all means it isn't their first.
+          others="$(gh api -X GET search/issues -f q="repo:$REPO author:$AUTHOR type:$KIND" --jq '[.items[] | select(.number != (env.NUMBER | tonumber))] | length')"
+          echo "Other ${KIND}s by this author: $others"
+          if [ "$others" -gt 0 ]; then echo "Not their first: no note."; exit 0; fi
+          if [ "$KIND" = issue ]; then body="$ISSUE_MESSAGE"; else body="$PR_MESSAGE"; fi
+          gh api "repos/$REPO/issues/$NUMBER/comments" -f body="$body" --silent
+          echo "Welcome note posted."
