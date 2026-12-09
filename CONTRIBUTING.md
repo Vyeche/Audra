@@ -54,6 +54,10 @@ Audra decides what plays in speakers, headphones and a stream, at what level, wi
 
 AI-assisted pull requests are welcome; say so in the form. `AGENTS.md` has the rules for AI helpers. In short: run the gauntlet and paste its real output; never claim a test passed without it; keep local paths, hostnames, user names and tokens out of pull request text and logs; use made-up names in examples.
 
+## Credit
+
+Everyone who helps is listed under Contributors in the README, with code, docs, testing and reports all counted. A maintainer adds people by commenting `@all-contributors please add @name for code, doc` on an issue or pull request, and the All Contributors bot opens the change.
+
 ## Conduct
 
 Be kind. [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) has the details; security problems go through [SECURITY.md](SECURITY.md).

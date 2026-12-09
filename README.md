@@ -355,6 +355,13 @@ Audra is free and GPL licensed, and it will stay that way. If it earns its keep 
 - **A security problem** (the driver, a crash from a file, a sudden loud sound): see [SECURITY.md](SECURITY.md).
 - **Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
+## Contributors
+
+Thank you to everyone who helps Audra along, with code, docs, testing on a real Babyface or a good report.
+
+<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
+<!-- ALL-CONTRIBUTORS-LIST:END -->
+
 ## Repo layout and licenses
 
 | Path | What | License |
