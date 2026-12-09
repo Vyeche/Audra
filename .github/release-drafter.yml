@@ -1,0 +1,28 @@
+# Release Drafter's settings (the workflow is workflows/release-drafter.yml).
+# Audra's releases are early-preview pre-releases, and their notes come from
+# CHANGELOG.md: this draft is a reminder of what was merged, not the notes.
+name-template: "Audra $RESOLVED_VERSION — early preview"
+tag-template: "v$RESOLVED_VERSION"
+prerelease: true
+categories:
+  - title: "New"
+    labels: [enhancement]
+  - title: "Fixes"
+    labels: [bug, safety]
+  - title: "Docs"
+    labels: [documentation]
+  - title: "Accessibility"
+    labels: [accessibility]
+  - title: "Maintenance"
+    labels: [dependencies, github_actions, rust]
+change-template: "- $TITLE (#$NUMBER, @$AUTHOR)"
+# Audra stays at 0.1.x through the early preview (features included), so
+# every draft is the next patch version.
+version-resolver:
+  default: patch
+template: |
+  Draft only: before publishing, replace this text with the version's entry in CHANGELOG.md.
+
+  Merged on GitHub since the last release:
+
+  $CHANGES
