@@ -2989,15 +2989,15 @@ struct Roamer {
     figure: Option<std::sync::Arc<crate::figure::Figure>>,
 }
 
-/// What the pointer can catch: the cat's body and its speaker, the lower
-/// 34 px above its feet. Its head may stand over the strips above a
-/// heading; a press there goes on through to them, never to the cat.
+/// The cat's body and its speaker, the lower 34 px above its feet: this
+/// always catches the pointer. Its head (`head_box`) catches too, unless it
+/// stands over controls (`Roamer::head_over_keys`, `Roamer::catch_box`).
 fn cat_box(feet: Point, s: f32) -> Rectangle {
     Rectangle { x: feet.x - 22.0 * s, y: feet.y - 34.0 * s, width: 44.0 * s, height: 36.0 * s }
 }
 
-/// Its head and ears above the part that can be caught (`cat_box`),
-/// sitting on its speaker: where it stands over the keys above a heading.
+/// Its head and ears above its body (`cat_box`), sitting on its speaker:
+/// on a heading it can stand over the controls above.
 fn head_box(feet: Point, s: f32) -> Rectangle {
     Rectangle { x: feet.x - 20.0 * s, y: feet.y - 72.0 * s, width: 40.0 * s, height: 38.0 * s }
 }
@@ -3072,17 +3072,30 @@ impl Roamer {
         }
     }
 
-    /// Where a press catches it at `feet`. On a perch only its body and
-    /// speaker (`cat_box`): its head stands over the keys above a heading.
-    /// Dropped or pinned in open space there's nothing under its head, so
-    /// the head and ears catch too (the owner: dropped beside the Control
-    /// Room, a press on its head did nothing).
+    /// Where a press catches it at `feet`: the whole cat, head and ears
+    /// too (the owner, 2026-12-09: "helper click box isnt the whole cat").
+    /// Only on a perch whose head stands over keys or strips above it (a
+    /// heading) does the head let presses through to them (`head_over_keys`).
+    /// Dropped or pinned in open space the head always catches (the owner:
+    /// dropped beside the Control Room, a press on its head did nothing).
     fn catch_box(&self, feet: Point) -> Rectangle {
         let body = cat_box(feet, self.s());
         match self.spot {
-            Spot::At(_) | Spot::Visit { .. } | Spot::Leap { .. } => body.union(&head_box(feet, self.s())),
-            Spot::Perch { .. } => body,
+            Spot::Perch { .. } if self.head_over_keys(feet) => body,
+            _ => body.union(&head_box(feet, self.s())),
         }
+    }
+
+    /// Whether its head, sitting on a perch, stands over something busy
+    /// (`busy_areas`: the strips and their Main 1/2 selectors, a folded
+    /// row's band, a heading's keys and words, the right-hand column):
+    /// there a press on the head goes through to it, and resting the
+    /// pointer there shoos it along (`Message::CatHead`). Its own heading
+    /// never reaches its head (it sits low in that row), so headings count
+    /// too: another row's title above it is a control (Opus's review).
+    fn head_over_keys(&self, feet: Point) -> bool {
+        let head = head_box(feet, self.s());
+        busy_areas().iter().any(|b| b.intersects(&head))
     }
 }
 
@@ -3133,7 +3146,7 @@ impl canvas::Program<Message> for Roamer {
                 // really on it, not on a panel or dialog above (Fable's
                 // review: so the un-landed cursor).
                 let on_head = match (self.spot, self.spot.feet(self.s(), self.scale), cursor.position_in(bounds)) {
-                    (Spot::Perch { .. }, Some((feet, false, _, _, true)), Some(p)) => head_box(feet, self.s()).contains(p),
+                    (Spot::Perch { .. }, Some((feet, false, _, _, true)), Some(p)) => head_box(feet, self.s()).contains(p) && self.head_over_keys(feet),
                     _ => false,
                 };
                 if on_head != hold.on_head {
@@ -5341,6 +5354,17 @@ mod tests {
         crate::widgets::overhang::test_perch(3, Rectangle { x: 100.0, y: 600.0, width: 400.0, height: 18.0 });
         let roamer = Roamer { spot: Spot::Perch { id: Some(2), x: 0.3, walk: None, edge: None }, held_at: None, pose: Pose::default(), pop: 1.0, bubble: None, scale: 1.0, follow: false, glance: None, kind: CatKind::Neither, heart: None, menu_open: false, ring: None, pointing: None, claw_side: None, leap_ends: None, figure: None };
         let feet = roamer.spot.feet(1.0, 1.0).expect("on its heading").0;
+        // A strip above the heading: its keys end above the cat's ears (or
+        // it couldn't sit here), but its card's foot, the Main 1/2
+        // selector, reaches down over its head.
+        let keys = Rectangle { x: feet.x - 60.0, y: feet.y - 140.0, width: 120.0, height: 79.0 };
+        // The heading it sits in is busy across its width, but low: its
+        // head stays clear of it (a row about 24 px tall, its feet 4 under
+        // the middle's foot).
+        crate::widgets::overhang::test_perch(BUSY_HEADINGS + 2, Rectangle { x: 100.0, y: feet.y - 25.0, width: 400.0, height: 24.0 });
+        crate::widgets::overhang::test_spot(7001, keys);
+        assert!(roamer.head_over_keys(feet) && !keys.intersects(&cat_box(feet, 1.0)));
+        assert_eq!(roamer.spot.feet(1.0, 1.0).map(|f| f.0), Some(feet), "still on its heading");
         let bounds = Rectangle { x: 0.0, y: 0.0, width: 1280.0, height: 725.0 };
         let moved = canvas::Event::Mouse(mouse::Event::CursorMoved { position: Point::ORIGIN });
         let mut hold = Hold::default();
@@ -5372,6 +5396,16 @@ mod tests {
             assert_eq!(at(&dropped, p), Some(iced::event::Status::Captured), "a dropped cat catches at {p:?}");
             assert_eq!(canvas::Program::<Message>::mouse_interaction(&dropped, &Hold::default(), bounds, mouse::Cursor::Available(p)), mouse::Interaction::Grab);
         }
+        // On a perch with nothing under its head, the whole cat catches,
+        // and resting on its head doesn't shoo it (the owner, 2026-12-09:
+        // "helper click box isnt the whole cat").
+        crate::widgets::overhang::test_spot(7001, Rectangle { x: -900.0, y: -900.0, width: 1.0, height: 1.0 });
+        assert!(!roamer.head_over_keys(feet));
+        for p in [head, ears] {
+            assert_eq!(at(&roamer, p), Some(iced::event::Status::Captured), "a perched cat catches at {p:?} with no keys above");
+            assert_eq!(canvas::Program::<Message>::mouse_interaction(&roamer, &Hold::default(), bounds, mouse::Cursor::Available(p)), mouse::Interaction::Grab);
+        }
+        assert!(go(head, &mut Hold::default()).is_none_or(|(m, ..)| !matches!(m, Some(Message::CatHead(true)))), "no shoo with nothing under its head");
 
         // In the state: passing over does nothing; resting there does.
         let t0 = Instant::now();
