@@ -6,31 +6,56 @@ body:
     attributes:
       value: |
         Thanks for testing Audra. It's an early preview and **has not yet been tested on a real Babyface Pro FS**, so every report helps.
-        If it's about sound that could hurt ears or gear (feedback, a sudden loud burst, a mic coming out of the speakers), tick the box below: those go first.
+        Start with plain words. For the title, say what goes wrong, such as "The headphone knob also changes the speakers".
+        The technical part comes at the end, and Audra can copy it for you.
+        Found a security hole? Please [report it privately](https://github.com/Vyeche/Audra/security/advisories/new) instead of here.
+  - type: textarea
+    id: plain
+    attributes:
+      label: In plain words
+      description: One or two sentences anyone could follow. What goes wrong? No code names, file names or abbreviations needed.
+      placeholder: When I turn the headphone knob, the speakers get louder too.
+    validations:
+      required: true
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type
+      options:
+        - Bug fix (something's broken)
+        - Improvement (it works, but could be better)
+        - Docs (the help or wiki is wrong)
+    validations:
+      required: true
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who notices
+      description: Who would run into this?
+      options:
+        - People using Audra
+        - People working on Audra's code (contributors)
+    validations:
+      required: true
   - type: checkboxes
     id: unsafe
     attributes:
       label: Sounds wrong or unsafe?
+      description: These go first. Tick it for sound that could hurt ears or equipment.
       options:
         - label: Feedback (howling), a sudden loud sound, or a mic in the speakers when it shouldn't be
   - type: textarea
-    id: what
+    id: why
     attributes:
-      label: What happened
-      description: What you saw or heard.
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: What you expected
+      label: Why it matters
+      description: What you expected to happen instead, and what this stops you doing.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Steps to make it happen
-      description: Number them. Start from opening Audra.
+      label: Steps to see it
+      description: A short numbered list, starting from opening Audra.
       placeholder: |
         1. Open Audra
         2. Quick setup, press ...
@@ -40,34 +65,17 @@ body:
   - type: dropdown
     id: where
     attributes:
-      label: Simulation or a real unit?
+      label: "How it was checked: simulation or a real unit?"
       options:
         - Simulation (no Babyface plugged in)
         - Real Babyface Pro FS
         - Real Babyface Pro (the older model)
     validations:
       required: true
-  - type: input
-    id: version
-    attributes:
-      label: Audra version
-      description: Shown at the top left (for example "v0.1.0 alpha · build 1467"). Quicker for all three fields below, Help → About → "Copy these details for a bug report", then paste them here.
-    validations:
-      required: true
-  - type: input
-    id: driver
-    attributes:
-      label: Babyface driver
-      description: The snd-usb-babyface-pro version (`dkms status`), or "none" in the simulation.
-  - type: input
-    id: system
-    attributes:
-      label: System
-      description: Distribution and version, and the desktop (for example "Pop!_OS 24.04, COSMIC").
-    validations:
-      required: true
   - type: textarea
-    id: shots
+    id: tech
     attributes:
-      label: Screenshot or log
-      description: Drag a screenshot in if it shows on screen. For a log, run `RUST_LOG=debug audra` and paste the lines around the problem. Please remove your user name, paths and hostnames.
+      label: Technical details
+      description: In Audra, choose Help → About → "Copy these details for a bug report" and paste them here. That covers the version, driver and system. Add a screenshot or log if you have one (for a log, run `RUST_LOG=debug audra` and paste the lines around the problem), and any related issues. Please remove your user name, paths and hostnames.
+    validations:
+      required: true
