@@ -6,5 +6,11 @@
   "imageSize": 64,
   "commit": false,
   "contributorsPerLine": 7,
+  "types": {
+    "mentoring": {
+      "symbol": "🎓",
+      "description": "Mentoring"
+    }
+  },
   "contributors": []
 }
