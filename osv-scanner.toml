@@ -1,0 +1,45 @@
+# Known advisories that Audra can't fix from its own side yet.
+# OpenSSF Scorecard (and osv-scanner) read this file next to Cargo.lock.
+# Every entry has a reason and an end date: after that date the advisory
+# counts again, so it gets looked at again. Check before then whether
+# iced, winit, ksni or cryoglyph have moved on, and delete any entry that's
+# no longer needed. Updating the crate is always better than keeping an
+# entry here. osv-scanner rejects the whole file on an unknown key, so
+# keep to IgnoredVulns, id, effectiveUntil and reason.
+# Checked 2026-12-09 against Cargo.lock.
+
+# --- In Cargo.lock but never built on Linux ---
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+effectiveUntil = 2027-03-09
+reason = "paste (unmaintained): only metal 0.32 uses it, which wgpu-hal 27 pulls in on Apple systems. `cargo tree -i paste --target x86_64-unknown-linux-gnu` prints nothing; Audra builds only for Linux. wgpu-hal 27 needs metal ^0.32, so no update removes it."
+
+# --- Built on Linux, but inside iced, winit or the desktop D-Bus crates ---
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+effectiveUntil = 2027-03-09
+reason = "ttf-parser (unmaintained, no known hole) comes in two ways: fontdb 0.23, pinned by cosmic-text 0.15 in iced 0.14's text stack, and ab_glyph through sctk-adwaita -> winit 0.30 (window decorations). Audra can't swap either; both iced and winit would have to move on."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+effectiveUntil = 2027-03-09
+reason = "zbus_names (unmaintained; merged into zbus 6) comes with zbus 5. ksni 0.3.8, the newest release, needs zbus ^5. (mundy needs it too, but only through iced's optional linux-theme-detection feature.) Moving ashpd to zbus 6 would add a second zbus and clear nothing while ksni stays on 5."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+effectiveUntil = 2027-03-09
+reason = "zvariant (unmaintained; merged into zbus 6): same as zbus_names; waits for ksni to move to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+effectiveUntil = 2027-03-09
+reason = "zvariant_derive (unmaintained; merged into zbus 6): same as zbus_names; waits for ksni to move to zbus 6."
+
+# --- A real soundness bug, judged not reachable ---
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0253"
+effectiveUntil = 2027-03-09
+reason = "lru 0.16.4 (fixed in 0.18.2) comes only through iced_wgpu 0.14 -> cryoglyph 0.1.0 (both newest), which needs lru ^0.16. The bug needs a cache key whose Drop panics during pop(). cryoglyph's only LruCache is LruCache<cosmic_text::CacheKey, GlyphDetails> (text_atlas.rs:24); it calls peek_lru, pop_lru, get, get_or_insert and iteration, never pop(). CacheKey is #[derive(Clone, Copy)] in cosmic-text 0.15 (glyph_cache.rs:18), so it can't have a Drop; GlyphDetails is plain data, and neither crate has any impl Drop. Read from the crate sources, 2026-12-09. Remove when iced moves to lru >= 0.18.2."
