@@ -2,20 +2,61 @@ name: An idea
 description: Something you'd like Audra to do.
 labels: ["idea", "triage"]
 body:
-  - type: textarea
-    id: want
+  - type: markdown
     attributes:
-      label: What you want to do
-      description: In plain words, the thing you're trying to get done (not how Audra should do it). For example "hear my guitar in my headphones without it going to the stream".
+      value: |
+        Start with plain words. For the title, say what you'd like, such as "Hear my guitar in my headphones but not on the stream".
+        The technical part comes at the end and is optional.
+  - type: textarea
+    id: plain
+    attributes:
+      label: In plain words
+      description: One or two sentences anyone could follow. What do you want to get done? Describe the goal, not how Audra should do it. No code names or abbreviations needed.
+      placeholder: Hear my guitar in my headphones without it going to the stream.
+    validations:
+      required: true
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type
+      options:
+        - New feature (Audra can't do this yet)
+        - Improvement (it can, but it could be easier or better)
+        - Docs (the help or wiki should explain it)
+        - Maintenance (updates, checks and tools behind the scenes)
+    validations:
+      required: true
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who notices
+      description: Who would use it?
+      options:
+        - People using Audra
+        - People working on Audra's code (contributors)
+        - Nobody, it's behind the scenes only
     validations:
       required: true
   - type: textarea
-    id: now
+    id: why
     attributes:
-      label: What you do now instead
-      description: How you get by today, in Audra, TotalMix on Windows or something else.
+      label: Why
+      description: How you get by today (in Audra, TotalMix on Windows or something else), and who else it would help, such as streamers, podcasters, musicians or people new to audio.
   - type: textarea
-    id: who
+    id: want
     attributes:
-      label: Who it helps
-      description: You, streamers, podcasters, musicians, people new to audio...
+      label: What you'd like
+      description: A short list of what it should do.
+      placeholder: |
+        - My guitar plays in my headphones
+        - The stream doesn't get it
+  - type: textarea
+    id: check
+    attributes:
+      label: How it would be checked
+      description: How you'd know it works. For example, "I can hear my guitar, and a test recording of the stream has no guitar."
+  - type: textarea
+    id: tech
+    attributes:
+      label: Technical details
+      description: Optional. TotalMix settings, screenshots, links, related issues. Jargon is fine here.

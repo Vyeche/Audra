@@ -6,26 +6,54 @@ body:
     attributes:
       value: |
         Thanks for making something for Audra! How to draw one: [Make Your Own Helper](https://github.com/Vyeche/Audra/wiki/Helper-Figures) in the wiki. Just want to show it off? [Show and tell](https://github.com/Vyeche/Audra/discussions/categories/show-and-tell) is great for that.
+        For the title, say it plainly, such as "New figure: a sleepy owl".
+  - type: textarea
+    id: plain
+    attributes:
+      label: In plain words
+      description: One or two sentences, such as "A sleepy owl that blinks to the music" or "My figure shows up as a grey box".
+    validations:
+      required: true
   - type: dropdown
     id: kind
     attributes:
-      label: What is it?
+      label: Type
       options:
-        - I made a figure and I'd like it added to Audra's collection
-        - An idea to make figures or their animation better
-        - My figure won't load or looks wrong
+        - New feature (I made a figure and I'd like it added to Audra's collection)
+        - Improvement (an idea to make figures or their animation better)
+        - Bug fix (my figure won't load or looks wrong)
+    validations:
+      required: true
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who notices
+      description: Who would see the difference?
+      options:
+        - People using Audra
+        - People drawing figures
     validations:
       required: true
   - type: textarea
     id: what
     attributes:
-      label: Tell us about it
+      label: Why, and what you'd like
       description: |
-        A figure: its name, and a screenshot of it in Audra. Attach its folder as a .zip (figure.json and the PNG pictures), or link your pull request.
-        An idea: what you'd like a figure to do or have (a new pose, a sound, reacting to the music...).
-        A problem: what Audra says under "Which helper" in Audra settings → App, and your figure.json.
+        A figure: its name, and what it adds.
+        An idea: what you'd like a figure to do or have, such as a new pose, a sound, or reacting to the music.
+        A problem: what you expected to see instead.
     validations:
       required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: How it was checked
+      description: A screenshot of the figure in Audra, or what Audra says under "Which helper" in Audra settings → App.
+  - type: textarea
+    id: tech
+    attributes:
+      label: Technical details
+      description: For a figure to add, attach its folder as a .zip (figure.json and the PNG pictures), or link your pull request. For a problem, paste your figure.json.
   - type: input
     id: license
     attributes:

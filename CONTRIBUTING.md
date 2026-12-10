@@ -15,7 +15,7 @@ Thanks for helping. Audra is an early preview: a Linux mixer for the RME Babyfac
 
 ## Reporting a problem or an idea
 
-Use the issue forms. They ask for what happened, the steps, whether it was the simulation or a real unit, and your driver and system. If a sound could hurt ears or gear (feedback, a sudden loud burst, a mic in the speakers), tick "Sounds wrong or unsafe": those go first.
+Use the issue forms. They start with one or two plain sentences (what goes wrong, or what you'd like), then the type, who notices and why. The steps, whether it was the simulation or a real unit, and your driver and system come after that. If a sound could hurt ears or gear (feedback, a sudden loud burst, a mic in the speakers), tick "Sounds wrong or unsafe": those go first.
 
 ## Sending a change: the gauntlet
 
@@ -53,6 +53,8 @@ Audra decides what plays in speakers, headphones and a stream, at what level, wi
 ## Working with an AI helper
 
 AI-assisted pull requests are welcome; say so in the form. `AGENTS.md` has the rules for AI helpers. In short: run the gauntlet and paste its real output; never claim a test passed without it; keep local paths, hostnames, user names and tokens out of pull request text and logs; use made-up names in examples.
+
+Issues and pull requests written by an AI helper, or opened from the command line where the form is skipped, follow the forms' order: **In plain words**, **Type**, **Who notices**, **Why**, **What changed** (or **What you'd like**, or **Steps to see it**), **How it was checked**, and **Technical details** last. Jargon goes only in that last part. Titles say the result in plain words, such as "Fix: the headphone knob no longer changes the speakers". `AGENTS.md` has the details.
 
 ## Credit
 

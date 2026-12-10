@@ -10,6 +10,7 @@
     "spikes/**"
   ],
   "prConcurrentLimit": 3,
+  "prHeader": "**In plain words:** an automatic update of something Audra is built with. Most of these change nothing you'd notice; the checks show whether this one does.\n\n**Type:** Maintenance (or Security, if the notes below mention a security fix) · **Who notices:** usually nobody.\n\n---",
   "packageRules": [
     {
       "description": "Big updates wait for a tick on the Dependency Dashboard",

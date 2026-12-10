@@ -6,11 +6,22 @@ labels: documentation, triage
 assignees: ''
 ---
 
-**Where**
-The page and section (a link is best), for example the wiki's Quick Setup page, or the README's "Get started".
+**In plain words**
+One or two sentences: what's wrong, unclear or missing? For example, "The Quick Setup page doesn't say where the headphone knob is."
 
-**What's wrong or missing**
-What it says now, and what it should say, or what you looked for and couldn't find.
+**Type:** Docs
 
-**Anything else**
-A screenshot, or the version of Audra you have (shown at the top left of the window).
+**Who notices**
+People using Audra, or people working on its code (contributors)?
+
+**Why**
+What you were trying to do when the docs let you down.
+
+**Where, and what it should say**
+The page and section (a link is best), what it says now, and what it should say, or what you looked for and couldn't find.
+
+**How it was checked**
+For example, "I followed the page step by step on v0.1.7 alpha."
+
+**Technical details**
+Optional: a screenshot, your Audra version (top left of the window), links.

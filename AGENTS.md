@@ -6,7 +6,21 @@ These apply to any AI agent (Claude, Codex, Copilot, local models, others) that 
 
 1. Run the gauntlet: `bash tools/checks/totalMix-gauntlet.sh` (add `--shots` if anything on screen changed).
 2. Paste its last line from `target/gauntlet/summary.txt` into the pull request, as it came out. Never write "tests pass" without that output.
-3. Fill in the pull request form, including "AI-assisted? Yes, with: …".
+3. Fill in the pull request form, including "AI-assisted? Yes, with: …". If you open the pull request from the command line or the API, the form is skipped, so write the body in the order below yourself.
+
+## Issue and pull request text: plain words first
+
+The maintainer has to see at a glance what is being fixed or added, and whether it's a bug fix or a new feature. Every issue and pull request an AI helper writes uses this order, top to bottom, including ones opened with `gh pr create --body`, `gh issue create` or the API:
+
+1. **In plain words:** one or two sentences anyone could follow, with no code names, file names or abbreviations. Say what changes for someone using Audra, or what goes wrong today.
+2. **Type:** one of Bug fix, New feature, Improvement, Docs, Maintenance (dependencies, checks, tooling) or Security.
+3. **Who notices:** people using Audra, contributors, or nobody (internal only).
+4. **Why:** the problem or need, in everyday words.
+5. **What changed** (pull request), **What you'd like** (idea) or **Steps to see it** (bug): a short list.
+6. **How it was checked:** the gauntlet line, the simulation, a real unit, screenshots.
+7. **Technical details:** files, functions, logs, links, issue numbers. Jargon is fine here, and only here.
+
+Titles say the result in plain words: "Fix: the headphone knob no longer changes the speakers", not "fix(mixer): clamp out_idx". A prefix such as "Fix:" is fine, as long as the words after it are plain.
 
 ## Safety
 
