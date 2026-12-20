@@ -56,6 +56,14 @@ pub const BAND_GLOW: Duration = Duration::from_millis(300);
 /// Reverb or Echo heard for the first time since it was silent: its On key
 /// flares, longer than a press's bloom (the moment the sound comes in).
 pub const HEARD_FLARE: Duration = Duration::from_millis(700);
+/// How long a new note glows at most, unseen (`notice_halo`): four and a
+/// half breaths, so it ends at the foot of one, not cut off mid-glow
+/// (Fable's review). "It shouldnt go on for ever, just enough to get my
+/// attention for a bit" (the owner, #70).
+pub const NOTICE_HALO_FOR: Duration = Duration::from_millis(10_800);
+/// One breath of the note's glow, out and back: slow, "a gentle pulse"
+/// (the owner, #70).
+const NOTICE_HALO_PERIOD: f32 = 2.4;
 
 /// How far Quick's step `i` has drawn its tick in: 1 when settled or with
 /// animations off.
@@ -106,6 +114,33 @@ pub fn band_glow(state: &TuxMix) -> f32 {
         Some(_) => 1.0,
         None => 0.0,
     }
+}
+
+/// Whether a new note is still asking to be seen: there, the pointer not
+/// on it since it came (the owner, issue #70: "I didnt see the note saying
+/// what was fixed... It should having repeating halo glow ozzing out until
+/// I see it, subtle though not crazy"), for at most `NOTICE_HALO_FOR`.
+pub fn notice_unseen(state: &TuxMix) -> bool {
+    state.notice.as_ref().is_some_and(|(_, at)| {
+        // By `notice_seen` alone: `notice_held` can stay set when a note
+        // is cleared without the pointer leaving it (Fable's review).
+        state.notice_seen != Some(*at) && at.elapsed() < NOTICE_HALO_FOR
+    })
+}
+
+/// The note's glow, 0 to 1: a slow breath out from its rim and back while
+/// it's unseen; with animations off a steady glow instead (no motion), as
+/// a screenshot holds it (0.7).
+pub fn notice_halo(state: &TuxMix) -> f32 {
+    if !notice_unseen(state) {
+        return 0.0;
+    }
+    if !state.animations || state.capture_burst_t.is_some() {
+        return 0.7;
+    }
+    let t = state.notice.as_ref().map_or(0.0, |(_, at)| at.elapsed().as_secs_f32());
+    // At its height as the note comes, the moment to catch the eye.
+    0.5 + 0.5 * (std::f32::consts::TAU * t / NOTICE_HALO_PERIOD).cos()
 }
 
 /// How bright the effects' On keys flare as they're first heard: 1 the
@@ -566,6 +601,8 @@ pub fn running(state: &TuxMix) -> bool {
         || (state.animations && state.win_spark.is_some_and(|(_, at)| progress(at, WIN_SPARK, now) < 1.0))
         // A signal-flow card's dots running.
         || (state.animations && crate::flow::drawn(state))
+        // A new note breathing until it's seen.
+        || (state.animations && notice_unseen(state))
         // A discovery shimmer passing.
         || (state.animations && state.shimmer.is_some_and(|(_, _, at)| progress(at, SHIMMER_FOR, now) < 1.0))
         // A milestone's burst (`celebrate`).
@@ -819,6 +856,38 @@ pub fn boot_level(at: Instant, i: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_note_glows_until_the_pointer_has_been_on_it() {
+        // The owner, issue #70: the note went unseen.
+        let mut state = crate::app::new(true, None, None);
+        state.notice = Some(("Fixed: the send is back up.".into(), Instant::now()));
+        assert!(notice_unseen(&state) && running(&state), "it breathes, so frames run");
+        state.animations = false;
+        assert_eq!(notice_halo(&state), 0.7, "animations off: a steady glow, no motion");
+        state.animations = true;
+        let _ = crate::app::update(&mut state, Message::NoticeHeld(true));
+        let _ = crate::app::update(&mut state, Message::NoticeHeld(false));
+        assert!(!notice_unseen(&state) && notice_halo(&state) == 0.0, "seen: no more glow");
+        state.notice = Some(("Another note.".into(), Instant::now()));
+        assert!(notice_unseen(&state), "a new note glows again");
+        state.notice = Some(("Old.".into(), Instant::now() - NOTICE_HALO_FOR));
+        assert!(!notice_unseen(&state), "and stops by itself");
+        // A note that changed under the pointer was seen there: leaving
+        // doesn't light it.
+        let _ = crate::app::update(&mut state, Message::NoticeHeld(true));
+        state.notice = Some(("Undone.".into(), Instant::now()));
+        let _ = crate::app::update(&mut state, Message::NoticeHeld(false));
+        assert!(!notice_unseen(&state));
+        // Cleared elsewhere with the pointer still "held": the next note
+        // glows all the same.
+        state.notice_held = true;
+        state.notice = Some(("Next.".into(), Instant::now()));
+        assert!(notice_unseen(&state));
+        // It ends at the foot of a breath.
+        let breaths = NOTICE_HALO_FOR.as_secs_f32() / NOTICE_HALO_PERIOD;
+        assert!((breaths.fract() - 0.5).abs() < 1e-3, "{breaths}");
+    }
 
     #[test]
     fn undo_and_redo_show_the_switches_they_change() {

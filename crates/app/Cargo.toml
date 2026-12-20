@@ -30,12 +30,15 @@ serde_json = "1"
 png = "0.17"
 ksni = { version = "0.3.7", features = ["blocking"] }
 # File dialogs (EQ preset import/export) through the desktop portal, which
-# COSMIC provides: no GTK, and zbus is shared with the tray (ksni).
-rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "tokio"] }
+# COSMIC provides: no GTK. Since 0.18 it runs the portal call itself (no
+# runtime feature).
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # The desktop's light or dark setting (Settings portal), for "Follow the
-# desktop's light and dark" (`themetime::desktop_scheme`); already in the
-# tree as rfd's own.
-ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+# desktop's light and dark" (`themetime::desktop_scheme`); the portal is a
+# feature of its own since 0.14. It brings zbus 6 while the tray (ksni) and
+# iced still use zbus 5; with rfd 0.18 the tree is still 33 crates smaller
+# than before (2026-12-09, #52).
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "settings"] }
 # MIDI remote control (manual §24) through the ALSA sequencer: the same
 # `alsa` crate tuxmix-core already uses for the mixer (MIT/Apache-2.0).
 alsa = "0.12"

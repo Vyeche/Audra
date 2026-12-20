@@ -261,7 +261,7 @@ fn rail_monitors(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         col = col.push(crate::widgets::strip::hint_text(
             // "Open mic", not "Mic!": at a glance that read as an error,
             // not "a mic can howl in the speakers" (critique #57).
-            button(text("Open\nmic").font(theme::SANS_SEMI).size(10.0 * scale).line_height(1.1).color(ink).center())
+            button(text("Open\nmic").font(theme::SANS_SEMI).size(theme::TEXT_SM * scale).line_height(1.1).color(ink).center())
                 .padding(0)
                 .width(Length::Fixed(34.0 * scale))
                 .height(Length::Fixed(30.0 * scale))
@@ -286,7 +286,7 @@ fn rail_monitors(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         let ink = theme::readable_on_floors(theme::attention());
         let what = crate::fx::on_words(state);
         col = col.push(crate::widgets::strip::hint_text(
-            button(text("Mic\nFX").font(theme::SANS_SEMI).size(10.0 * scale).line_height(1.1).color(ink).center())
+            button(text("Mic\nFX").font(theme::SANS_SEMI).size(theme::TEXT_SM * scale).line_height(1.1).color(ink).center())
                 .padding(0)
                 .width(Length::Fixed(34.0 * scale))
                 .height(Length::Fixed(30.0 * scale))
@@ -555,7 +555,7 @@ pub fn sidebar(state: &TuxMix) -> Element<'_, Message> {
                         // (`foot_slot_h`; critique #28: estimated, a
                         // wrapped card cut the page keys).
                         foot = foot.push(crate::widgets::overhang::measure(
-                            container(crate::app::notice_card(message, crate::app::notice_key(state), scale))
+                            container(crate::app::notice_card(message, crate::app::notice_key(state), crate::motion::notice_halo(state), scale))
                                 // In line with the head's edges (critique #27:
                                 // 8px wider at the left, 12px at the right).
                                 .padding(iced::Padding {

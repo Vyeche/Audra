@@ -169,7 +169,8 @@ impl BabyfaceUsb {
             sample_rate: 48_000,
             dsp_claimed: false,
             clock_optical: false,
-            eq_record: false,
+            // On, as RME ships it: the word stays 0x0001.
+            eq_record: true,
             spdif_out: false,
         })
     }

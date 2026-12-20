@@ -79,7 +79,7 @@ More in the [wiki's tutorials](https://github.com/Vyeche/Audra/wiki/Tutorials).
 
 Audra began from TuxMix's GUI, and it still runs on TuxMix's device model and USB backend (`crates/tuxmix-core`, `crates/tuxmix-usb`, kept as git subtrees) and on ismail-bahloul's driver. Audra adds its own safety rules for loading a saved mix there, and fixes found along the way go back upstream as pull requests ([TuxMix #69](https://github.com/ismail-bahloul/TuxMix/pull/69) and [#70](https://github.com/ismail-bahloul/TuxMix/pull/70)).
 
-**Which driver Audra ships.** Audra's driver package (`snd-usb-babyface-pro-dkms` on Audra's releases page) is ismail-bahloul's [babyface-pro-linux](https://github.com/ismail-bahloul/babyface-pro-linux) **v0.2.2** (commit `75dff9d`) with changes of Audra's own, each listed in [`driver/CHANGELOG.md`](driver/CHANGELOG.md) under "Unreleased": a 48V fix, crosspoints written only from the driver's cache, Reverb and Echo's FX channels, and more. When you report a driver problem, say which one you installed. Problems with Audra's package belong in Audra's issues, not the original project's.
+**Which driver Audra ships.** Audra's driver package (`snd-usb-babyface-pro-dkms` on Audra's releases page) is ismail-bahloul's [babyface-pro-linux](https://github.com/ismail-bahloul/babyface-pro-linux) **v0.2.2** (commit `75dff9d`) with changes of Audra's own, numbered **0.2.2.1**, each listed in [`driver/CHANGELOG.md`](driver/CHANGELOG.md): a 48V fix, crosspoints written only from the driver's cache, Reverb and Echo's FX channels, and more. When you report a driver problem, say which one you installed. Problems with Audra's package belong in Audra's issues, not the original project's.
 
 The window on top has been rebuilt as Audra's own: its look and words, Quick setup, the safety rules, Reverb and Echo, Voice, recording and the guides. The two are separate apps with different aims. Audra's is to guide people through setup and keep mics and levels safe, so it moves on its own track. If Audra is useful to you, TuxMix and the driver made it possible: they deserve a star too.
 
@@ -120,7 +120,7 @@ Early and personal: version 0.1.7, tested on one machine (Pop!_OS 24.04, kernel 
 - Help when something's wrong: an input clipping, or a source with signal that plays in no mix, gets a one-line note at the foot of the right-hand column with a **Fix it** key (6 dB less gain and the clip light reset; or that source sent to the Phones at 0 dB, gently, undoable). × hides that note for the session. With nothing else to say, "Next for you" suggests one guide from what you haven't done yet (your mic first). Once Quick setup's three checks pass, it offers **Keep this as a mic preset** instead: one press saves that input as "AN1 mic" (gain, 48V, PAD, EQ), to load from its Settings or at every start, and the mic guide counts as done.
 - Guided tasks, "How do I…" in Help (the **?** in the top bar, or F1): add reverb to your voice, build a headphone mix, keep a mix as a snapshot, set up your mic and keep it, lock the mix for a stream, move strips together, record a mix of mic and computer (a spare output's mix, looped to your recording app), mix from the keyboard. A card lists the steps and ticks each one as you do it (read from the mix itself), with a soft note per step and "Show me" to open the place where the next one is done; finishing one lights the card, relights its steps and names any milestone it reached; finishing the last of the nine is a finale (the card says so, the meters run their light test, Help keeps the day).
 - A keyboard path through the whole window: Tab walks the strips and on into the counter (its levels, keys, page bars, snapshot slots, Store and the Reverb & Echo page), a strip's panels, Quick setup, Audra settings and Help; Alt+S then Alt+1…8 stores a snapshot.
-- An automation socket for testing (`--control`): a program on the same computer, run by the same user, can press the Control Room keys, switch the view, read the state and take a picture of the window, one JSON line at a time over `$XDG_RUNTIME_DIR/audra-control.sock` (`crates/app/src/control.rs`). `tools/mcp/audra_mcp.py` offers these as MCP tools (registered in `.mcp.json`) and as a command line (`python3 -I tools/mcp/audra_mcp.py press MONO`). Off unless Audra is started with `--control`.
+- An automation socket for testing (Settings → Remote → **Let Claude drive Audra**, kept across starts, or `--control`): a program on the same computer, run by the same user, can press the Control Room keys, switch the view, split, pan and set a strip (its fader never above 0 dB from here, and rising gently), read the state and take a picture of the window, one JSON line at a time over `$XDG_RUNTIME_DIR/audra-control.sock` (`crates/app/src/control.rs`). `tools/mcp/audra_mcp.py` offers these as MCP tools (registered in `.mcp.json`) and as a command line (`python3 -I tools/mcp/audra_mcp.py press MONO`, `… strip PB1 pan 0`). Off unless that switch is on or Audra is started with `--control`.
 - Keyboard shortcuts with F4–F8 and the unit's DIM button assignable (Key Commands), MIDI control from any controller (learned), the tray icon and an OSC control surface.
 
 **Not yet:**
@@ -136,7 +136,7 @@ Two `.deb` packages: Audra itself, and the driver as a DKMS package that builds 
 ./install.sh
 ```
 
-It always puts on the newest Audra, even over a copy with the same version number. It adds the driver package only when no Babyface driver is installed yet, and keeps one that's already there. Audra then appears in the app launcher. After a first driver install, unplug and plug in the interface (or reboot) to load the driver. To update, pull and run `./install.sh` again. (`packaging/build-deb.sh` alone only builds the packages into `target/debian/`.) To remove: `sudo apt remove audra snd-usb-babyface-pro-dkms`. A driver installed by hand with the DKMS commands below is taken over by the package.
+It always puts on the newest Audra, even over a copy with the same version number. It adds the driver package when no Babyface driver is installed, or when the one installed is another version (one set up by hand with the DKMS commands below is taken out of DKMS first); the same version is kept. Audra then appears in the app launcher. After a driver install or update, restart the computer to load it: a replug keeps the old driver in memory. To update, pull and run `./install.sh` again. (`packaging/build-deb.sh` alone only builds the packages into `target/debian/`.) To remove: `sudo apt remove audra snd-usb-babyface-pro-dkms`. A driver installed by hand with the DKMS commands below is taken over by the package.
 
 The steps below do the same by hand.
 
@@ -152,12 +152,12 @@ The steps below do the same by hand.
 
 ## 1. Install the kernel driver
 
-`driver/` holds the driver: babyface-pro-linux v0.2.2 with Audra's changes (`driver/CHANGELOG.md`). It runs inside the kernel, so read `driver/tools/kernel/*.c` before you install it. From the repo root:
+`driver/` holds the driver: babyface-pro-linux v0.2.2 with Audra's changes, numbered 0.2.2.1 (`driver/CHANGELOG.md`). It runs inside the kernel, so read `driver/tools/kernel/*.c` before you install it. From the repo root:
 
 ```sh
-sudo cp -r driver/tools/kernel /usr/src/snd-usb-babyface-pro-0.2.2
-sudo dkms add     -m snd-usb-babyface-pro -v 0.2.2
-sudo dkms install -m snd-usb-babyface-pro -v 0.2.2
+sudo cp -r driver/tools/kernel /usr/src/snd-usb-babyface-pro-0.2.2.1
+sudo dkms add     -m snd-usb-babyface-pro -v 0.2.2.1
+sudo dkms install -m snd-usb-babyface-pro -v 0.2.2.1
 sudo modprobe snd-usb-babyface-pro
 ```
 
@@ -166,9 +166,9 @@ Check that it worked: `cat /proc/asound/cards` should list `BabyfacePro`. DKMS r
 **Updating an installed driver** (Reverb and Echo need the one from 2026-11-05 on, which opens the FX channels; Mono in the Control Room needs the one from 2026-11-07 on, which reaches the crossed crosspoints; with an older driver Mono stays greyed and says so; the FX sends on every strip, output phase, M/S and EQ, and the corrected input EQ need the one from 2026-11-09). Close Audra first, then:
 
 ```sh
-sudo cp driver/tools/kernel/babyfacepro.c driver/tools/kernel/babyfacepro-ctl.c driver/tools/kernel/babyfacepro.h /usr/src/snd-usb-babyface-pro-0.2.2/
-sudo dkms build   -m snd-usb-babyface-pro -v 0.2.2 --force
-sudo dkms install -m snd-usb-babyface-pro -v 0.2.2 --force
+sudo cp driver/tools/kernel/babyfacepro.c driver/tools/kernel/babyfacepro-ctl.c driver/tools/kernel/babyfacepro.h /usr/src/snd-usb-babyface-pro-0.2.2.1/
+sudo dkms build   -m snd-usb-babyface-pro -v 0.2.2.1 --force
+sudo dkms install -m snd-usb-babyface-pro -v 0.2.2.1 --force
 ```
 
 Then reboot. A replug isn't enough: the old module stays in memory until it's unloaded. To load the new one without a reboot, with Audra closed (this stops all sound for a few seconds, and on Wayland it also stops screen sharing, so a remote desktop such as RustDesk drops: do it at the machine, not remotely):

@@ -109,14 +109,25 @@ int bf_vendor_read(struct snd_usb_babyface *chip, u8 req, u16 idx, u8 *buf)
 /* Composes and sends the BF_REG_KEEPALIVE_SETTINGS word from every
  * currently-tracked flag together (PROTOCOL.md: "keepalive 0x10 0x05CF
  * wVal = host settings-state register" - a single shared word, not
- * independent per-setting writes).  Clock source and Optical Out format
- * are tracked today; the single call site this replaces (which used to
- * hardcode 0x0001, i.e. "always Internal") is why this exists as its own
- * function rather than an inline write at each call site - the next
- * flag added to this word (EQ for Record, this driver's own upstream
- * follow-up list) just OR's in here too, instead of every caller needing
- * to remember every other bit.
+ * independent per-setting writes).  Clock source, Optical Out format
+ * and EQ for Record are tracked today.  The single call site this
+ * replaces (which used to hardcode 0x0001, i.e. "always Internal") is why
+ * this exists as its own function rather than an inline write at each
+ * call site: a flag added to this word ORs in here too, instead of every
+ * caller needing to remember every other bit.
  */
+/* The level meter mode (see BF_REG_METER_MODE), with the AN1/2 bits of
+ * the same register as the driver holds them.
+ */
+int bf_meter_mode_write(struct snd_usb_babyface *chip, bool post_fx)
+{
+	u16 v = (chip->linked ? 0x0400 : 0x0000) |
+		(chip->an12 ? 0x1000 : 0x0000) |
+		(post_fx ? BF_METER_MODE_POST_FX : 0x0000);
+
+	return bf_vendor_write(chip, BF_REQ_PREAMP, v, BF_REG_METER_MODE);
+}
+
 int bf_settings_write(struct snd_usb_babyface *chip)
 {
 	u16 w = chip->clock_optical ? BF_SETTINGS_CLOCK_OPTICAL :
@@ -124,6 +135,8 @@ int bf_settings_write(struct snd_usb_babyface *chip)
 
 	if (chip->optical_spdif)
 		w |= BF_SETTINGS_OPTICAL_SPDIF;
+	if (chip->eq_record_off)
+		w |= BF_SETTINGS_EQ_RECORD_OFF;
 
 	return bf_vendor_write(chip, BF_REQ_KEEPALIVE, w,
 			       BF_REG_KEEPALIVE_SETTINGS);
@@ -262,6 +275,8 @@ int bf_cold_init(struct snd_usb_babyface *chip)
 				   BF_SETTINGS_CLOCK_INTERNAL);
 	if (chip->optical_spdif)
 		w |= BF_SETTINGS_OPTICAL_SPDIF;
+	if (chip->eq_record_off)
+		w |= BF_SETTINGS_EQ_RECORD_OFF;
 	ret = bf_vendor_write(chip, BF_REQ_KEEPALIVE, w,
 			      BF_REG_KEEPALIVE_INIT);
 	if (ret < 0)
@@ -386,6 +401,13 @@ int babyface_restore_state(struct snd_usb_babyface *chip)
 	ret = bf_preamp_state_write(chip);
 	if (ret < 0)
 		return ret;
+
+	/* The meter mode, only if it was switched on (else the unit's own). */
+	if (READ_ONCE(chip->meters_post_fx)) {
+		ret = bf_meter_mode_write(chip, true);
+		if (ret < 0)
+			return ret;
+	}
 
 	/* The four input gains. */
 	for (mic = 0; mic < 4; mic++) {
@@ -1536,7 +1558,8 @@ MODULE_PARM_DESC(urb_split, "Split the period into two URBs, queueing 1.5 period
 module_param(nurbs, int, 0444);
 MODULE_PARM_DESC(nurbs, "Most URBs in flight per direction, 2..16 (8 = default).");
 module_param(panel_poll_ms, int, 0444);
-MODULE_PARM_DESC(panel_poll_ms, "Front-panel poll interval in ms, 10..1000 (20 = default, matches Windows' ~50 Hz).");
+MODULE_PARM_DESC(panel_poll_ms,
+		 "Front-panel poll interval in ms, 10..250 (20 = default, Windows' ~50 Hz).");
 
 static void babyface_private_free(struct snd_card *card)
 {
@@ -1629,7 +1652,10 @@ static int babyface_probe(struct usb_interface *intf,
 				     chip->frames_per_urb);
 	chip->urb_frames = chip->frames_per_urb;
 	chip->urbs_active = chip->nurbs;
-	chip->panel_poll_ms = clamp(panel_poll_ms, 10, 1000);
+	/* At most 250 ms: slower, two DIM taps on two polls could read as
+	 * the 1 s hold (Recall).
+	 */
+	chip->panel_poll_ms = clamp(panel_poll_ms, 10, 250);
 	chip->rate = 48000;
 	chip->alt = BF_ALT_1;
 	chip->frame_bytes = 56;

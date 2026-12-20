@@ -92,6 +92,8 @@ pub struct MockBabyfacePro {
     app_handles_dim: bool,
     /// An unreported DIM toggle, for `RmeDevice::take_dim_button_toggle`.
     dim_toggle_pending: bool,
+    /// An unreported DIM hold, for `RmeDevice::take_dim_button_hold`.
+    dim_hold_pending: bool,
     /// The offset on the FX send (`RmeDevice::set_fx_send_trim`).
     fx_send_trim_db: f32,
     /// The output pair Mono folds (`RmeDevice::set_mono_out`).
@@ -150,6 +152,12 @@ impl MockBabyfacePro {
         } else {
             self.settings.dim = !self.settings.dim;
         }
+    }
+
+    /// The front panel's DIM button held (Recall): reported to the
+    /// application, never a toggle, as the driver's hold count.
+    pub fn hold_dim_button(&mut self) {
+        self.dim_hold_pending = true;
     }
 
     /// What the "hardware" carries at a crosspoint: the last raw write
@@ -362,6 +370,7 @@ impl RmeDevice for MockBabyfacePro {
             hardware: Default::default(),
             app_handles_dim: false,
             dim_toggle_pending: false,
+            dim_hold_pending: false,
             fx_send_trim_db: 0.0,
             inputs,
             playbacks,
@@ -380,8 +389,9 @@ impl RmeDevice for MockBabyfacePro {
                 pitch_percent: 0.0,
                 ms_proc: false,
                 an12: false,
-                eq_for_record: false,
+                eq_for_record: true,
                 optical_out_spdif: false,
+                meters_post_fx: false,
                 dim: false,
                 fx_send_db: None,
                 source_fx_send: Default::default(),
@@ -518,6 +528,10 @@ impl RmeDevice for MockBabyfacePro {
 
     fn take_dim_button_toggle(&mut self) -> bool {
         std::mem::take(&mut self.dim_toggle_pending)
+    }
+
+    fn take_dim_button_hold(&mut self) -> bool {
+        std::mem::take(&mut self.dim_hold_pending)
     }
 
     fn hold_card(&mut self, on: bool) {
@@ -762,6 +776,11 @@ impl RmeDevice for MockBabyfacePro {
 
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
         self.settings.optical_out_spdif = spdif;
+        Ok(())
+    }
+
+    fn set_meters_post_fx(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.meters_post_fx = on;
         Ok(())
     }
 

@@ -24,6 +24,20 @@ pub const STEP: u32 = 1;
 /// it once rather than on every tick of it.
 pub const WAIT: Duration = Duration::from_millis(400);
 
+/// Whether AutoSet sits out on input `idx` because its meter can't show
+/// the preamp: the meters are measured from what the computer receives,
+/// and with Record with EQ on that is after the input's EQ and low cut. A
+/// boost would turn the gain down for nothing, a cut hide a real clip
+/// (issue #8; Fable's review).
+pub fn waits_for_eq(state: &TuxMix, idx: usize) -> bool {
+    state.device.settings().eq_for_record
+        && state.device.eq_of(idx).is_some_and(|eq| {
+            // Every input starts with a 20 Hz low cut, which leaves a peak
+            // as it is; from 40 Hz up a cut can hide one.
+            eq.low_cut_freq_hz > 40 || (eq.enabled && eq.bands.iter().any(|b| b.gain_db != 0.0))
+        })
+}
+
 /// Whether AutoSet is on for input `idx`.
 pub fn is_on(state: &TuxMix, idx: usize) -> bool {
     state.autoset.contains(&idx)
@@ -76,7 +90,7 @@ pub fn steps(state: &mut TuxMix) -> Vec<(usize, u32)> {
                 m.hot = false;
             }
         }
-        if !hot {
+        if !hot || group.iter().any(|&i| waits_for_eq(state, i)) {
             continue;
         }
         let waited = group.iter().all(|i| state.autoset_last.get(i).is_none_or(|at| now.duration_since(*at) >= WAIT));
@@ -110,6 +124,23 @@ mod tests {
         let _ = update(&mut state, Message::Gain(0, 30));
         hot(&mut state, 0);
         assert!(steps(&mut state).is_empty());
+    }
+
+    #[test]
+    fn it_sits_out_an_input_whose_recording_carries_its_eq() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::Gain(0, 30));
+        let _ = update(&mut state, Message::SetAutoSet(0, true));
+        assert!(state.device.settings().eq_for_record, "on by default, as RME ships it");
+        state.device.set_eq_low_cut_freq(0, 120).unwrap();
+        assert!(waits_for_eq(&state, 0));
+        hot(&mut state, 0);
+        assert!(steps(&mut state).is_empty(), "the meter shows the cut, not the preamp");
+        assert!(!state.input_meters[0].hot, "and the mark from then is dropped");
+        let _ = update(&mut state, Message::EqForRecordChanged(false));
+        assert!(!waits_for_eq(&state, 0), "recording before the EQ: the meter is the preamp's");
+        hot(&mut state, 0);
+        assert!(steps(&mut state).contains(&(0, 29)));
     }
 
     #[test]

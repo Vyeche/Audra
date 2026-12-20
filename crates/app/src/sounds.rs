@@ -172,11 +172,21 @@ impl Sound {
             Sound::Off => tock(Tock { ring: 1350.0, q: 3.0, decay: 0.0022, body: 180.0, body_level: 0.4, peak: 0.52 }),
             Sound::Detent => tock(Tock { ring: 3400.0, q: 4.0, decay: 0.0007, body: 0.0, body_level: 0.0, peak: 0.3 }),
             Sound::Move => pop(),
+            // A key in a lock (the owner, 2026-12-09: "a click when it
+            // closes, like a key lock and open lock"). Folding: the key's
+            // light turn as the strip sets off, then the bolt's firm clack
+            // as it lands (the slide's 60 ms fade and 180 ms glide).
+            // Unfolding: the bolt draws back at once, then a bright tick
+            // as it opens out.
             Sound::Fold(closing) => {
+                let turn = tock(Tock { ring: 3600.0, q: 5.0, decay: 0.0006, body: 0.0, body_level: 0.0, peak: 0.16 });
+                let bolt = tock(Tock { ring: 1900.0, q: 3.5, decay: 0.0014, body: 240.0, body_level: 0.4, peak: 0.42 });
                 if closing {
-                    glide_pop(560.0, 420.0, 0.3)
+                    overlay(turn, bolt, 0.22)
                 } else {
-                    glide_pop(420.0, 560.0, 0.3)
+                    let draw = tock(Tock { ring: 1500.0, q: 3.5, decay: 0.0014, body: 200.0, body_level: 0.35, peak: 0.36 });
+                    let tick = tock(Tock { ring: 4200.0, q: 5.0, decay: 0.0006, body: 0.0, body_level: 0.0, peak: 0.14 });
+                    overlay(draw, tick, 0.2)
                 }
             }
             Sound::Tap => tock(Tock { ring: 1600.0, q: 2.5, decay: 0.0022, body: 210.0, body_level: 0.45, peak: 0.45 }),
@@ -461,25 +471,6 @@ fn tock(t: Tock) -> Vec<f32> {
 
 /// One soft, round pop: a sine gliding from 640 to 470 Hz under a quick
 /// rise and a short fall (gone in about 40 ms), with a breath of its octave.
-/// A pop like `pop`, gliding from `from` to `to` Hz, its peak `peak`.
-fn glide_pop(from: f32, to: f32, peak: f32) -> Vec<f32> {
-    let n = (0.07 * RATE) as usize;
-    let tau = std::f32::consts::TAU;
-    let mut phase = 0.0f32;
-    let out = (0..n)
-        .map(|i| {
-            let time = i as f32 / RATE;
-            let glide = (time / 0.04).min(1.0);
-            let freq = from + (to - from) * (1.0 - (1.0 - glide) * (1.0 - glide));
-            phase += tau * freq / RATE;
-            let rise = (time / 0.004).min(1.0);
-            let env = (rise * std::f32::consts::FRAC_PI_2).sin() * (-time / 0.013).exp();
-            env * (phase.sin() + 0.12 * (2.0 * phase).sin())
-        })
-        .collect();
-    finish(out, peak)
-}
-
 fn pop() -> Vec<f32> {
     let n = (0.07 * RATE) as usize;
     let tau = std::f32::consts::TAU;
@@ -778,6 +769,7 @@ fn is_press(message: &Message) -> bool {
             | Message::WorkspaceLoadArm(_)
             | Message::ScrollRowTo(..)
             | Message::StoreScrollMark(..)
+            | Message::ClearScrollMark(..)
             | Message::RecallStoreCurrent
             | Message::SetAssign(_)
             | Message::GroupEditToggle

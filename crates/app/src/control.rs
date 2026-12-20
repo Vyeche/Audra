@@ -28,6 +28,12 @@
 //!   its key would.
 //! - `fx` `{"unit": "reverb" | "echo", "on": true | false}`: switches an
 //!   effect, as its key on the Reverb & Echo page would.
+//! - `strip` `{"strip": "PB1" | "IN3", "action": ...}`: one channel's
+//!   split, fader and pan, as its controls would, into output pair `out`
+//!   (0, Main 1/2, unless given): `split` / `join` its pair, `fader`
+//!   `{"db": -20}` (never above 0 dB from here), `pan` `{"pan": -100..100}`,
+//!   `pan_reset` (a double-click on the knob). For checks at the unit
+//!   (#59: the owner, 2026-12-10, "drive the whole thing").
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -271,6 +277,11 @@ pub fn handle(state: &mut TuxMix, req: Request) -> Task<Message> {
                 }
             }
         }
+        "strip" => {
+            let (task, reply) = strip(state, &req.cmd);
+            req.reply.send(reply);
+            task
+        }
         // "Hear a clap" (the Reverb & Echo page's key): one clap through
         // the effects, for checking the FX path end to end.
         "clap" => {
@@ -393,6 +404,70 @@ pub fn handle(state: &mut TuxMix, req: Request) -> Task<Message> {
     }
 }
 
+/// `strip`: a channel by its name ("PB1", "IN3"; 1-based), and one of
+/// split, join, fader, pan, pan_reset, as its controls would send it.
+fn strip(state: &mut TuxMix, cmd: &Value) -> (Task<Message>, Value) {
+    use tuxmix_core::ChannelId;
+    let name = cmd.get("strip").and_then(Value::as_str).unwrap_or("").trim().to_uppercase();
+    let (kind, n) = name.split_at(name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len()));
+    let Some(n) = n.parse::<usize>().ok().filter(|n| *n >= 1) else {
+        return (Task::none(), json!({"ok": false, "error": "strip: PB1, IN3 (1-based)"}));
+    };
+    let cid = match kind.trim() {
+        "PB" => ChannelId::Playback(n - 1),
+        "IN" => ChannelId::Input(n - 1),
+        _ => return (Task::none(), json!({"ok": false, "error": "strip: PB or IN and a number"})),
+    };
+    // Only channels and output pairs the unit has (both reviewers: a huge
+    // input number grew the saved link list until Audra ran out of memory).
+    let d = &state.device;
+    let sends = match cid {
+        ChannelId::Playback(i) => d.playbacks().get(i).map(|c| c.volumes.len()),
+        ChannelId::Input(i) => d.inputs().get(i).map(|c| c.volumes.len()),
+        ChannelId::Output(_) => None,
+    };
+    let Some(sends) = sends else {
+        return (Task::none(), json!({"ok": false, "error": format!("no strip {name} on this unit")}));
+    };
+    let out = match cmd.get("out") {
+        None => 0,
+        Some(v) => match v.as_u64().map(|o| o as usize).filter(|o| *o < sends) {
+            Some(o) => o,
+            None => return (Task::none(), json!({"ok": false, "error": format!("out: 0 to {}", sends.saturating_sub(1))})),
+        },
+    };
+    if state.ui_locked {
+        return (Task::none(), json!({"ok": false, "error": "Audra is locked: unlock it first"}));
+    }
+    let action = cmd.get("action").and_then(Value::as_str).unwrap_or("");
+    let message = match action {
+        "split" => Message::StereoLinkChanged(cid, false),
+        "join" => Message::StereoLinkChanged(cid, true),
+        // Never louder than 0 dB from a script, and as a click on the
+        // fader's lane: a rise of more than 6 dB glides, with its undo step
+        // (both reviewers: a bare level change landed in one write).
+        "fader" => match cmd.get("db").and_then(Value::as_f64) {
+            Some(db) => {
+                let v = 10f32.powf((db as f32).min(0.0) / 20.0);
+                let pressed = crate::app::update(state, Message::FaderPressed(cid, out, v, None));
+                let released = crate::app::update(state, Message::RangeCleared(cid));
+                let said = state.notice.as_ref().map(|(n, _)| n.clone());
+                return (Task::batch([pressed, released]), json!({"ok": true, "strip": name, "action": action, "out": out, "notice": said}));
+            }
+            None => return (Task::none(), json!({"ok": false, "error": "fader: db"})),
+        },
+        "pan" => match cmd.get("pan").and_then(Value::as_i64) {
+            Some(p) => Message::PanChanged(cid, out, p.clamp(-100, 100) as i8),
+            None => return (Task::none(), json!({"ok": false, "error": "pan: -100..100"})),
+        },
+        "pan_reset" => Message::PanReset(cid, out),
+        _ => return (Task::none(), json!({"ok": false, "error": "action: split, join, fader, pan, pan_reset"})),
+    };
+    let task = crate::app::update(state, message);
+    let said = state.notice.as_ref().map(|(n, _)| n.clone());
+    (task, json!({"ok": true, "strip": name, "action": action, "out": out, "notice": said}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +476,39 @@ mod tests {
         let (tx, mut rx) = oneshot::channel();
         let _ = handle(state, Request { cmd, reply: Reply(Arc::new(Mutex::new(Some(tx)))) });
         serde_json::from_str(&rx.try_recv().expect("an answer")).unwrap()
+    }
+
+    #[test]
+    fn the_settings_switch_turns_the_link_on_and_keeps_it() {
+        // The owner, 2026-12-10: a switch in the gear, no command line.
+        let mut state = crate::app::new(true, None, None);
+        assert!(!state.control_link);
+        let _ = crate::app::update(&mut state, Message::SetControlLink(true));
+        assert!(state.control_link && state.prefs_dirty);
+        assert_eq!(crate::app::prefs_of(&state).control_link, Some(true));
+        let _ = crate::app::update(&mut state, Message::SetControlLink(false));
+        assert_eq!(crate::app::prefs_of(&state).control_link, None);
+    }
+
+    #[test]
+    fn the_socket_splits_pans_and_sets_a_strip_never_above_0_db() {
+        let mut state = crate::app::new(true, None, None);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "split"}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "pb1", "action": "fader", "db": 6.0}))["ok"], true);
+        let v = state.device.volume(tuxmix_core::ChannelId::Playback(0), 0).unwrap_or(9.0);
+        assert!(v <= 1.0 + 1e-4, "capped at 0 dB: {v}");
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan", "pan": 0}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan_reset"}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "join"}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "XY1", "action": "split"}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB0", "action": "split"}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "fly"}))["ok"], false);
+        // Only what the unit has (both reviewers), and nothing while locked.
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "IN100000000000", "action": "split"}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan", "pan": 0, "out": 99}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan", "pan": 0, "out": -1}))["ok"], false);
+        state.ui_locked = true;
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "fader", "db": -20.0}))["ok"], false);
     }
 
     #[test]

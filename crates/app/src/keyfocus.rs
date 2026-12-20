@@ -468,7 +468,7 @@ fn repair_focus(state: &mut TuxMix) {
 /// body scrolls to (`app::help_scroll_to_focus`).
 pub(crate) fn help_focus_at_foot(state: &TuxMix) -> Option<bool> {
     let r = focused_reach(state).filter(|r| r.region == Region::About)?;
-    Some(matches!(r.press, Some(Message::OpenWikiUrl | Message::OpenRepoUrl)))
+    Some(matches!(r.press, Some(Message::OpenWikiUrl | Message::OpenRepoUrl | Message::OpenSponsorUrl)))
 }
 
 /// Tab and Shift+Tab through `region`: round and round (`wrap`), or `None`

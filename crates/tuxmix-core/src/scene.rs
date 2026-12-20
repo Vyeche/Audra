@@ -199,8 +199,9 @@ impl Scene {
                 pitch_percent: 0.0,
                 ms_proc: false,
                 an12: false,
-                eq_for_record: false,
+                eq_for_record: true,
                 optical_out_spdif: false,
+                meters_post_fx: false,
                 dim: false,
                 fx_send_db: None,
                 source_fx_send: Default::default(),
@@ -297,6 +298,12 @@ impl Scene {
     pub fn safe_settings(settings: &mut DeviceSettings, now: &DeviceSettings) {
         settings.clock_source = now.clock_source.clone();
         settings.clock_sources = now.clock_sources.clone();
+        // What the computer records and the unit's meter mode stay as they
+        // are: scenes saved before 2026-12-09 hold `eq_for_record: false`
+        // only as a placeholder (Fable's review: loading one turned Record
+        // with EQ off on the unit).
+        settings.eq_for_record = now.eq_for_record;
+        settings.meters_post_fx = now.meters_post_fx;
         // No more output EQs than the unit's outputs: each entry is sent to
         // the DSP with its index in the channel byte (the second security
         // review: an index of 240 or more overflowed it).

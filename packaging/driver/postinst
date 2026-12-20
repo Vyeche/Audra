@@ -13,7 +13,7 @@ case "$1" in
             dkms add -m "$NAME" -v "$VERSION"
         fi
         if dkms install -m "$NAME" -v "$VERSION"; then
-            echo "The Babyface driver is installed. Unplug and plug in the interface (or reboot) to load it."
+            echo "The Babyface driver is installed. Restart the computer to load it (the one running stays in memory until then)."
         else
             echo "The Babyface driver could not be built for $(uname -r)." >&2
             echo "Install that kernel's headers (sudo apt install linux-headers-$(uname -r)), then run:" >&2

@@ -260,6 +260,10 @@ pub struct Prefs {
     /// "Follow the desktop's light and dark" (`themetime`): on.
     #[serde(default)]
     pub theme_desktop: Option<bool>,
+    /// "Let Claude drive Audra" (Settings → Remote): the control link is
+    /// on at every start (`control.rs`; the owner, 2026-12-10).
+    #[serde(default)]
+    pub control_link: Option<bool>,
     pub theme_day: Option<String>,
     pub theme_night: Option<String>,
     pub theme_day_from: Option<u16>,
@@ -596,6 +600,7 @@ mod tests {
             theme: Some("monokai".into()),
             theme_auto: Some(true),
             theme_desktop: None,
+            control_link: Some(true),
             theme_day: Some("nord".into()),
             theme_night: Some("midnight".into()),
             theme_day_from: Some(6 * 60 + 30),

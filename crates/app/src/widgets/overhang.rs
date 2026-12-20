@@ -201,6 +201,10 @@ thread_local! {
     static LANE: Cell<Option<Rectangle>> = const { Cell::new(None) };
     /// Strips on screen, as last drawn, by key (`spot`, `spot_at`).
     static SPOTS: std::cell::RefCell<Vec<(u32, Rectangle, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The strips in a sideways-scrolling row, whole (not cut to what
+    /// shows), their `x` from the row's left edge as it scrolls now
+    /// (`lane_spots`).
+    static LANE_SPOTS: std::cell::RefCell<Vec<(u32, Rectangle, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Rows of strips that scroll sideways, the part in sight, as drawn
     /// (`scrolling_rows`): their scrollbar runs along their foot.
     static SCROLLING: std::cell::RefCell<Vec<(Rectangle, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -211,6 +215,13 @@ thread_local! {
 /// (`helper`): the part in sight.
 pub fn spot<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, key: u32) -> Element<'a, Message> {
     Element::new(Host { content: content.into(), axes: Axes::Plain, measure: None, across: false, perch: None, spot: Some(key) })
+}
+
+/// The strips of the newest frame in a sideways-scrolling row, whole,
+/// with `x` from the row's left edge (negative when cut off there): where
+/// a scroll mark lines its strip up (`app::StoreScrollMark`).
+pub fn lane_spots() -> Vec<(u32, Rectangle)> {
+    LANE_SPOTS.with(|s| newest_frame(&s.borrow(), std::time::Instant::now()))
 }
 
 /// Where the strip under `key` was drawn on screen in the newest frame.
@@ -303,6 +314,17 @@ pub fn page_changes() -> u32 {
 #[cfg(test)]
 pub fn test_spot(key: u32, r: Rectangle) {
     SPOTS.with(|p| {
+        let mut p = p.borrow_mut();
+        p.retain(|(k, _, _)| *k != key);
+        p.push((key, r, std::time::Instant::now()));
+    });
+}
+
+/// A whole strip's box in a scrolling row, `x` from the row's left edge,
+/// as a frame would write it down (`lane_spots`), for tests.
+#[cfg(test)]
+pub fn test_lane_spot(key: u32, r: Rectangle) {
+    LANE_SPOTS.with(|p| {
         let mut p = p.borrow_mut();
         p.retain(|(k, _, _)| *k != key);
         p.push((key, r, std::time::Instant::now()));
@@ -412,6 +434,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Host<'_, Message> {
             // or the page is glanced at where it shows, and one out of
             // sight isn't written down (the cat looks where it was).
             let seen = in_sight(at, lane, PAGE.with(Cell::get));
+            LANE_SPOTS.with(|s| {
+                let mut s = s.borrow_mut();
+                s.retain(|(k, _, _)| *k != key);
+                if let (Some(lane), Some(_)) = (lane, seen) {
+                    s.push((key, Rectangle { x: at.x - lane.x, ..at }, std::time::Instant::now()));
+                }
+            });
             SPOTS.with(|s| {
                 let mut s = s.borrow_mut();
                 s.retain(|(k, _, _)| *k != key);

@@ -52,10 +52,11 @@ pub struct DeviceSettings {
     #[serde(default)]
     pub an12: bool,
     /// EQ for Record: whether the hardware DSP EQ is applied to the
-    /// recorded signal too, not just the monitor mix. Settings
-    /// keepalive bit 6 (`PROTOCOL.md`'s `cap_eqr.pcap`, hardware-
-    /// verified) — an RME-specific setting, distinct from the generic
-    /// `spdif_*` fields above.
+    /// recorded signal too, not just the monitor mix. Settings word
+    /// bit 6, set = off (`PROTOCOL.md`, Windows session 3); on by
+    /// default on the unit. The kernel driver's "EQ for Record Switch".
+    /// An RME-specific setting, distinct from the generic `spdif_*`
+    /// fields above.
     #[serde(default)]
     pub eq_for_record: bool,
     /// Optical Out format: `true` = SPDIF (2-channel), `false` = ADAT
@@ -67,6 +68,11 @@ pub struct DeviceSettings {
     /// expose).
     #[serde(default)]
     pub optical_out_spdif: bool,
+    /// The input meters show the sound after its EQ and dynamics (TotalMix's
+    /// View Options, Level Meters, Post FX); off, before them. The kernel
+    /// driver's "Post FX Meters Switch".
+    #[serde(default)]
+    pub meters_post_fx: bool,
     /// Dim engaged on the Phones output (an absolute -20 dB cut,
     /// independent of the Phones master's own volume). See
     /// [`RmeDevice::set_dim`].
@@ -546,6 +552,14 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Level meters after EQ and dynamics (`true`) or before them.
+    fn set_meters_post_fx(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "Meters after EQ are not supported on this backend".into(),
+        ))
+    }
+
     /// Optical Out format: `true` = SPDIF, `false` = ADAT (settings
     /// keepalive bit 10).
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
@@ -724,6 +738,13 @@ pub trait RmeDevice {
     /// presses), while the application handles it. Read after
     /// [`Self::poll_events`].
     fn take_dim_button_toggle(&mut self) -> bool {
+        false
+    }
+
+    /// Whether the DIM button was held (1 s, TotalMix's Recall gesture)
+    /// since the last call. A held press is never also a toggle. Read after
+    /// [`Self::poll_events`].
+    fn take_dim_button_hold(&mut self) -> bool {
         false
     }
 

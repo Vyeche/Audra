@@ -18,6 +18,10 @@ use crate::theme;
 /// built on; credited and linked from the About card.
 pub const REPO_URL: &str = "https://github.com/ismail-bahloul/TuxMix";
 
+/// GitHub Sponsors, for people who'd like to support Audra (the owner,
+/// 2026-12-20).
+pub const SPONSOR_URL: &str = "https://github.com/sponsors/Vyeche";
+
 /// The how-to wiki, one page per part of the app.
 pub const WIKI_URL: &str = "https://github.com/Vyeche/Audra/wiki";
 
@@ -133,7 +137,7 @@ const SHORTCUTS: [(&str, &[(&str, &str)]); 5] = [
             // (critique #51).
             ("Ctrl + click a Matrix box", "0 dB, or off"),
             ("Arrows, + / \u{2212} in the Matrix", "Move between boxes and turn one up or down"),
-            ("Right-click a scroll mark", "Store the row's position there"),
+            ("Right-click a scroll mark", "Clear it (click + Mark to set it again)"),
         ],
     ),
 ];
@@ -387,6 +391,21 @@ fn identity(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             theme::RADIUS_SM * scale,
         ),
         text("Audra is free software (GPL-3.0-only).").color(theme::text_sec()).size(theme::TEXT_SM * scale),
+        // A thank-you path, quiet: a link like the others, never a prompt.
+        crate::keyfocus::reach_press(
+            "sponsor",
+            button(
+                text("Support this project: GitHub Sponsors")
+                    .color(theme::accent())
+                    .size(theme::TEXT_SM * scale)
+            )
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            .style(theme::plain_button)
+            .on_press(Message::OpenSponsorUrl)
+            .into(),
+            Some(Message::OpenSponsorUrl),
+            theme::RADIUS_SM * scale,
+        ),
         text("Based on TuxMix by Isma\u{ef}l Bahloul (GPL-3.0)")
             .color(theme::text_sec())
             .size(theme::TEXT_SM * scale),
