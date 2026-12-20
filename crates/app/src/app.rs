@@ -6820,10 +6820,15 @@ const UNDO_STACK_CAP: usize = 50;
 /// panel collapse state) aren't part of a `Scene` at all, so those
 /// messages are excluded below not just to avoid noise but because
 /// capturing around them would be a no-op anyway.
-fn is_undoable(message: &Message) -> bool {
+pub(crate) fn is_undoable(message: &Message) -> bool {
     !matches!(
         message,
         Message::Tick
+            // A socket request is not a step itself: what it changes goes
+            // through `update` and takes its own steps, as a click's would
+            // (Fable's review, 2026-12-20: even `rec read` pushed an empty
+            // step, so the owner's next Undo did nothing).
+            | Message::Control(_)
             // The helper cat is never the mix: a pet, a drag, a hover or a
             // menu pick took an undo step that undid nothing (one drag
             // pushed out real history), marked the snapshot changed and was
@@ -7142,7 +7147,12 @@ fn locked_out(state: &TuxMix, message: &Message) -> bool {
         // Cough never changes the mix, and its release must always land.
         | Message::Cough(_)
         | Message::CoughKey(_)
-        | Message::CoughLetGo => false,
+        | Message::CoughLetGo
+        // The control socket's own requests: each refuses a mix change
+        // under the lock itself and sends a press through `update`, which
+        // holds it as a click; a read must still answer (Fable's review,
+        // 2026-12-20: every request was held, reads included, unanswered).
+        | Message::Control(_) => false,
         _ if only_listens(state, message) => false,
         // Switching the S button's mode releases every solo, which is a
         // mix change; with only PFL on (listening) it is not.

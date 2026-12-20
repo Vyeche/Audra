@@ -102,6 +102,21 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {"strip": {"type": "string"}, "action": {"type": "string", "enum": ["split", "join", "fader", "pan", "pan_reset"]}, "db": {"type": "number"}, "pan": {"type": "integer", "minimum": -100, "maximum": 100}, "out": {"type": "integer", "minimum": 0}}, "required": ["strip", "action"]},
     },
     {
+        "name": "audra_input",
+        "description": "A mic or instrument input's EQ and AutoSet in the running Audra, as their controls would: strip IN1 (AN1); action read (gain, EQ, AutoSet, Record with EQ), eq (on), band (band 1-3, db -20..0, cuts only, and/or hz), low_cut (hz, 0 = off), autoset (on). Switching the EQ on or moving a band is refused while a band boosts, unless allow_boost. Changes what the unit does.",
+        "inputSchema": {"type": "object", "properties": {"strip": {"type": "string"}, "action": {"type": "string", "enum": ["read", "eq", "band", "low_cut", "autoset"]}, "on": {"type": "boolean"}, "band": {"type": "integer", "minimum": 1, "maximum": 3}, "db": {"type": "number", "minimum": -20, "maximum": 0}, "hz": {"type": "integer", "minimum": 0}, "allow_boost": {"type": "boolean"}}, "required": ["strip", "action"]},
+    },
+    {
+        "name": "audra_record_eq",
+        "description": "The Babyface's \"Record with EQ\" switch: whether recordings carry the input's EQ.",
+        "inputSchema": {"type": "object", "properties": {"on": {"type": "boolean"}, "allow_boost": {"type": "boolean"}}, "required": ["on"]},
+    },
+    {
+        "name": "audra_rec",
+        "description": "Rec in Audra's top bar: start or stop a take, or read; the reply names the file.",
+        "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["start", "stop", "read"]}}, "required": ["action"]},
+    },
+    {
         "name": "audra_screenshot",
         "description": "Take a picture of Audra's window as it is now; returns the image.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -166,6 +181,18 @@ def call(name: str, args: dict) -> list:
             if k in args:
                 cmd[k] = args[k]
         reply = ask(cmd)
+    elif name == "audra_input":
+        cmd = {"cmd": "input", "strip": args.get("strip", ""), "action": args.get("action", "")}
+        for k in ("on", "band", "db", "hz", "allow_boost"):
+            if k in args:
+                cmd[k] = args[k]
+        reply = ask(cmd)
+    elif name == "audra_record_eq":
+        # Passed as given: a missing or odd value is refused by Audra, never
+        # read as off (both reviewers).
+        reply = ask({"cmd": "record_eq", "on": args.get("on"), "allow_boost": args.get("allow_boost", False)})
+    elif name == "audra_rec":
+        reply = ask({"cmd": "rec", "action": args.get("action", "")})
     elif name == "audra_screenshot":
         fd, path = tempfile.mkstemp(prefix="audra-", suffix=".png")
         os.close(fd)
@@ -296,6 +323,32 @@ def main() -> None:
             req["pan"] = int(rest[2])
         req.update({"out": int(a[4:]) for a in rest if a.startswith("out=")})
         out = ask(req)
+    elif cmd == "input":
+        # input IN1 read | eq on|off | band N DB [HZ] | low_cut HZ | autoset on|off
+        if len(rest) < 2 or (rest[1] in ("eq", "low_cut", "autoset") and len(rest) < 3) or (rest[1] == "band" and len(rest) < 4):
+            print("usage: input IN1 read | eq on|off | band 1-3 DB [HZ] | low_cut HZ (0 = off) | autoset on|off", file=sys.stderr)
+            sys.exit(2)
+        req = {"cmd": "input", "strip": rest[0], "action": rest[1]}
+        if rest[1] in ("eq", "autoset"):
+            if rest[2] not in ("on", "off"):
+                print("on or off", file=sys.stderr)
+                sys.exit(2)
+            req["on"] = rest[2] == "on"
+        elif rest[1] == "low_cut":
+            req["hz"] = int(rest[2])
+        elif rest[1] == "band":
+            req.update({"band": int(rest[2]), "db": float(rest[3])})
+            req["allow_boost"] = "allow_boost" in rest
+            if len(rest) > 4 and rest[4].isdigit():
+                req["hz"] = int(rest[4])
+        out = ask(req)
+    elif cmd == "record-eq":
+        if not rest or rest[0] not in ("on", "off"):
+            print("usage: record-eq on|off [allow_boost]", file=sys.stderr)
+            sys.exit(2)
+        out = ask({"cmd": "record_eq", "on": rest[0] == "on", "allow_boost": "allow_boost" in rest[1:]})
+    elif cmd == "rec":
+        out = ask({"cmd": "rec", "action": rest[0] if rest else "read"})
     elif cmd == "cat-capture":
         # cat-capture key=value ... OUT.png: the off-screen picture to a file.
         if not rest or "=" in rest[-1] or not rest[-1].endswith(".png") or any("=" not in a for a in rest[:-1]):
