@@ -15539,6 +15539,8 @@ thread_local! {
     /// layout (`top_bar`).
     static TOP_BAR_FREE_W: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static TOP_BAR_CHIP_W: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// Whether the support heart showed at the last layout (`heart_shows`).
+    static TOP_BAR_HEART: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// The top bar's memory between frames (`bar_step`): the measured cut
     /// and the label's hold.
     static TOP_BAR_MEMORY: std::cell::Cell<BarMemory> = const { std::cell::Cell::new(BarMemory::NEW) };
@@ -15790,6 +15792,20 @@ mod bar_step_tests {
     }
 }
 
+/// Whether the top bar's support heart shows this frame. Before the bar is
+/// measured, on a window wide enough for everything; then, while it shows,
+/// as long as the bar keeps some free space; once stepped aside, only when
+/// the free space would hold it with a margin, so it never flickers.
+fn heart_shows(was: bool, measured: bool, free: f32, heart_w: f32, window_w: f32) -> bool {
+    if !measured {
+        window_w >= 900.0
+    } else if was {
+        free > 0.0
+    } else {
+        free >= heart_w + 8.0
+    }
+}
+
 fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
 
@@ -15825,6 +15841,20 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         None => 0.0,
     };
     let fixed = (80.0 + label_w + 232.0 + 3.0 * 28.0 + 5.0 * theme::SPACE_XXL + 2.0 * theme::SPACE_XL + rec_extra) * scale;
+    // The support heart (one more 28 px key and its gap) shows while the
+    // bar has room left over for it, measured: on the narrowest windows it
+    // steps aside before the gear is pushed off the end (the 640 px
+    // capture, 2026-12-20), and About still has the link.
+    let heart_w = (28.0 + theme::SPACE_XXL) * scale;
+    let show_heart = heart_shows(
+        TOP_BAR_HEART.with(std::cell::Cell::get),
+        TOP_BAR_CHIP_W.with(std::cell::Cell::get) > 0.0,
+        TOP_BAR_FREE_W.with(std::cell::Cell::get),
+        heart_w,
+        state.window_width,
+    );
+    TOP_BAR_HEART.with(|c| c.set(show_heart));
+    let fixed = if show_heart { fixed + heart_w } else { fixed };
     // Plain words under the tabs (the owner's pick, 2026-11-23), only where
     // the bar has room for them and the chip's full line beside them
     // (about 130 px for " · 48 kHz · Internal"): the tabs widen by about
@@ -16073,6 +16103,19 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         },
         scale,
     );
+    // Support the project (the owner, 2026-12-20: "it should be in visible
+    // sight"): a heart beside Help, so the Sponsors page is one click from
+    // every view, not only from About.
+    let sponsor = hint(
+        button(crate::widgets::strip_icons::heart_icon(theme::readable_on_floors(theme::accent()), scale))
+            .padding(0)
+            .width(Length::Fixed(28.0 * scale))
+            .height(Length::Fixed(28.0 * scale))
+            .style(theme::icon_button(false))
+            .on_press(Message::OpenSponsorUrl),
+        "Support this project: opens Audra's GitHub Sponsors page in your browser",
+        scale,
+    );
     // Record (issue #28): one press records the input Quick setup works on
     // to a file; lit with the running time while it records. A drawn dot,
     // red at rest as a recorder's is.
@@ -16205,6 +16248,9 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     bar = bar.push(record);
     bar = bar.push(speaker);
     bar = bar.push(lock);
+    if show_heart {
+        bar = bar.push(sponsor);
+    }
     bar = bar.push(help);
     bar = bar.push(settings);
     bar = bar.push(session);
@@ -30337,6 +30383,19 @@ mod findability_tests {
         // Quick's destination list and the Matrix footer use the same name.
         let phones = *state.control_room.assign.phones_pairs().first().expect("a phones pair");
         assert!(crate::sidebar::mix_name(&state, phones).starts_with("Phones"));
+    }
+
+    #[test]
+    fn the_support_heart_steps_aside_only_when_the_bar_is_full() {
+        // Unmeasured: by the window's width.
+        assert!(heart_shows(true, false, 0.0, 44.0, 1280.0));
+        assert!(!heart_shows(true, false, 0.0, 44.0, 640.0));
+        // Showing: stays while any room is left, goes when none is.
+        assert!(heart_shows(true, true, 1.0, 44.0, 780.0));
+        assert!(!heart_shows(true, true, 0.0, 44.0, 640.0));
+        // Stepped aside: back only with room for it and a margin (no flicker).
+        assert!(!heart_shows(false, true, 44.0, 44.0, 700.0));
+        assert!(heart_shows(false, true, 60.0, 44.0, 800.0));
     }
 
     #[test]
