@@ -83,8 +83,9 @@ for mode, f in regular:
 report("no invisible or right-to-left control characters", hits, "delete them; type the text plainly")
 report("no symlinks", [f for m, f in files if m == "120000"], "commit the real file instead")
 
-# Binary files: pictures, fonts and sounds in the asset folders only.
-assets = re.compile(r"^(docs/images/|docs/figures/|target/wiki/images/|crates/app/assets/).+\.(png|gif|jpe?g|webp|svg|ttf|otf|wav|ogg)$")
+# Binary files: pictures, fonts and sounds in the asset folders only. A
+# community theme's screenshot sits beside its JSON (GitHub issue #29).
+assets = re.compile(r"^(docs/images/|docs/figures/|target/wiki/images/|crates/app/assets/).+\.(png|gif|jpe?g|webp|svg|ttf|otf|wav|ogg)$|^docs/themes/[a-z0-9-]+\.png$")
 report("binary files are only pictures, fonts or sounds in the asset folders",
        [f for m, f in regular if is_binary(data(f)) and not assets.match(f)],
        "keep other binaries out of the repository")
