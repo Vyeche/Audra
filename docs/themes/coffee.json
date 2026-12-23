@@ -1,0 +1,25 @@
+{
+  "name": "Coffee",
+  "based_on": "light",
+  "colors": {
+    "bg_deep": "#efe7d9",
+    "surface": "#fbf8f2",
+    "surface_hi": "#ffffff",
+    "border": "#d3c6ae",
+    "control_edge": "#7a6849",
+    "text_primary": "#2a221a",
+    "text_sec": "#54483a",
+    "accent": "#c2502c",
+    "accent_dim": "#e3a58c",
+    "fader": "#4a3e31",
+    "on_active": "#ffffff",
+    "signal": "#3e8a4e",
+    "attention": "#a0640f",
+    "clip": "#c42f2f",
+    "mute": "#a8466a",
+    "phantom": "#a83a22",
+    "top_bar": "#e6dccb",
+    "muted": "#62564a",
+    "floors": ["#f4eee3", "#ebe2d2", "#e1d5c0"]
+  }
+}
