@@ -1208,6 +1208,75 @@ out:
 	return ret;
 }
 
+/* Post FX Meters: the unit's level meters after the EQ and dynamics (on)
+ * or before them (off, the power-on mode).  Written only when changed;
+ * the panel readback (BF_PANEL_METERS_POST_FX) keeps it in step when
+ * something else changes the mode.
+ */
+static int bf_meters_get(struct snd_kcontrol *kctl,
+			 struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+
+	ucontrol->value.integer.value[0] = READ_ONCE(chip->meters_post_fx);
+	return 0;
+}
+
+static int bf_meters_put(struct snd_kcontrol *kctl,
+			 struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+	bool on = !!ucontrol->value.integer.value[0];
+	int ret = 0;
+
+	mutex_lock(&chip->mutex);
+	if (on == READ_ONCE(chip->meters_post_fx))
+		goto out;
+	ret = bf_meter_mode_write(chip, on);
+	if (ret < 0)
+		goto out;
+	WRITE_ONCE(chip->meters_post_fx, on);
+	ret = 1;
+out:
+	mutex_unlock(&chip->mutex);
+	return ret;
+}
+
+/* EQ for Record: bit 6 of the same BF_REG_KEEPALIVE_SETTINGS word, set
+ * = off (see BF_SETTINGS_EQ_RECORD_OFF).  On, the inputs reach the
+ * computer after their EQ and low cut, as they reach the mix.
+ */
+static int bf_eq_record_get(struct snd_kcontrol *kctl,
+			    struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+
+	ucontrol->value.integer.value[0] = !READ_ONCE(chip->eq_record_off);
+	return 0;
+}
+
+static int bf_eq_record_put(struct snd_kcontrol *kctl,
+			    struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+	bool off = !ucontrol->value.integer.value[0];
+	int ret = 0;
+
+	mutex_lock(&chip->mutex);
+	if (off == chip->eq_record_off)
+		goto out;
+	WRITE_ONCE(chip->eq_record_off, off);
+	ret = bf_settings_write(chip);
+	if (ret < 0) {
+		WRITE_ONCE(chip->eq_record_off, !off);
+		goto out;
+	}
+	ret = 1;
+out:
+	mutex_unlock(&chip->mutex);
+	return ret;
+}
+
 static int bf_link_get(struct snd_kcontrol *kctl,
 		       struct snd_ctl_elem_value *ucontrol)
 {
@@ -1526,6 +1595,29 @@ int babyface_create_flags(struct snd_usb_babyface *chip)
 
 	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "EQ for Record Switch",
+		.info = snd_ctl_boolean_mono_info,
+		.get = bf_eq_record_get,
+		.put = bf_eq_record_put,
+	}, chip);
+	err = snd_ctl_add(chip->card, kctl);
+	if (err < 0)
+		return err;
+
+	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Post FX Meters Switch",
+		.info = snd_ctl_boolean_mono_info,
+		.get = bf_meters_get,
+		.put = bf_meters_put,
+	}, chip);
+	err = snd_ctl_add(chip->card, kctl);
+	if (err < 0)
+		return err;
+	chip->meters_kctl = kctl;
+
+	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "AN1/2 Link Switch",
 		.info = bf_switch_info,
 		.get = bf_link_get,
@@ -1814,6 +1906,15 @@ static int bf_dim_press_get(struct snd_kcontrol *kctl,
 	return 0;
 }
 
+static int bf_dim_hold_get(struct snd_kcontrol *kctl,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_usb_babyface *chip = snd_kcontrol_chip(kctl);
+
+	ucontrol->value.integer.value[0] = READ_ONCE(chip->dim_hold_count);
+	return 0;
+}
+
 int babyface_create_controls(struct snd_usb_babyface *chip)
 {
 	static const char * const out_names[6] = {
@@ -1834,6 +1935,22 @@ int babyface_create_controls(struct snd_usb_babyface *chip)
 	if (err < 0)
 		return err;
 	chip->dim_press_kctl = kctl;
+
+	/* DIM held BF_PANEL_DIM_HOLD_MS (Recall in TotalMix): counted once
+	 * per hold, and such a press is not counted as a tap above.
+	 */
+	kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "DIM Button Hold Count",
+		.access = SNDRV_CTL_ELEM_ACCESS_READ |
+			  SNDRV_CTL_ELEM_ACCESS_VOLATILE,
+		.info = bf_dim_press_info,
+		.get = bf_dim_hold_get,
+	}, chip);
+	err = snd_ctl_add(chip->card, kctl);
+	if (err < 0)
+		return err;
+	chip->dim_hold_kctl = kctl;
 
 	for (i = 0; i < 6; i++) {
 		kctl = snd_ctl_new1(&(struct snd_kcontrol_new){
@@ -2715,7 +2832,25 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 		WRITE_ONCE(chip->panel_mix, !!(st[0] & 0x80));
 		WRITE_ONCE(chip->panel_saw_fader, (st[2] >> 4) == 0x0);
 		WRITE_ONCE(chip->panel_dim, !!(st[1] & 0x20));
+		WRITE_ONCE(chip->meters_post_fx,
+			   !!(st[0] & BF_PANEL_METERS_POST_FX));
+		bf_panel_notify_kctl(chip, chip->meters_kctl);
+		/* A DIM press already down (across a resume) is neither a
+		 * hold nor a tap: ignored until it is let go.
+		 */
+		chip->panel_dim_down = jiffies;
+		chip->panel_dim_held = (st[3] & BF_PANEL_FLASH_DIM) ==
+				       BF_PANEL_FLASH_DIM;
 		return;
+	}
+
+	/* The meter mode, when the readback's bit changes (another host, a
+	 * power cycle): on change only, see BF_PANEL_METERS_POST_FX.
+	 */
+	if ((st[0] ^ chip->panel_prev[0]) & BF_PANEL_METERS_POST_FX) {
+		WRITE_ONCE(chip->meters_post_fx,
+			   !!(st[0] & BF_PANEL_METERS_POST_FX));
+		bf_panel_notify_kctl(chip, chip->meters_kctl);
 	}
 
 	/* Button flash (byte3 over the 0x40 idle base).  Notify on the
@@ -2837,14 +2972,37 @@ static void bf_panel_tick(struct snd_usb_babyface *chip)
 		bf_panel_set_phantom(chip);
 
 	/* DIM is a software-assignable button. Report presses without
-	 * choosing a monitor output or changing any gain in the driver.
+	 * choosing a monitor output or changing any gain in the driver.  The
+	 * 0x60 flash lasts as long as the button is down: a tap is counted
+	 * when it ends, a hold of BF_PANEL_DIM_HOLD_MS once as it passes
+	 * that, and a held press is never also a tap (TotalMix wrote nothing
+	 * at press-down or release, only Recall at 1.0 s).
 	 */
-	if (st[3] == BF_PANEL_FLASH_DIM &&
-	    chip->panel_prev[3] != BF_PANEL_FLASH_DIM) {
-		chip->dim_press_count = (chip->dim_press_count + 1) & 0x7fffffff;
-		if (chip->dim_press_kctl)
-			snd_ctl_notify(chip->card, SNDRV_CTL_EVENT_MASK_VALUE,
-				       &chip->dim_press_kctl->id);
+	/* By its bit over the 0x40 base, so a second button pressed during
+	 * a hold (two flash bits at once, as SET held showed 0x43) neither
+	 * ends the press nor starts a new one.
+	 */
+	if ((st[3] & BF_PANEL_FLASH_DIM) == BF_PANEL_FLASH_DIM) {
+		if ((chip->panel_prev[3] & BF_PANEL_FLASH_DIM) !=
+		    BF_PANEL_FLASH_DIM) {
+			chip->panel_dim_down = jiffies;
+			chip->panel_dim_held = false;
+		} else if (!chip->panel_dim_held &&
+			   time_after_eq(jiffies, chip->panel_dim_down +
+					 msecs_to_jiffies(BF_PANEL_DIM_HOLD_MS))) {
+			chip->panel_dim_held = true;
+			WRITE_ONCE(chip->dim_hold_count,
+				   (chip->dim_hold_count + 1) & 0x7fffffff);
+			bf_panel_notify_kctl(chip, chip->dim_hold_kctl);
+		}
+	} else if ((chip->panel_prev[3] & BF_PANEL_FLASH_DIM) ==
+		   BF_PANEL_FLASH_DIM) {
+		if (!chip->panel_dim_held) {
+			WRITE_ONCE(chip->dim_press_count,
+				   (chip->dim_press_count + 1) & 0x7fffffff);
+			bf_panel_notify_kctl(chip, chip->dim_press_kctl);
+		}
+		chip->panel_dim_held = false;
 	}
 
 	/* MIX (fader mode) - HOST-latched, like TotalMix (cap_mix.pcap,

@@ -174,13 +174,17 @@
  * state register", hardware-verified 2026-08-22/23): clock source is
  * NOT a register write at all, only this flag word changes.  Bit 2 =
  * clock Optical (bit clear = Internal, the default); bit 10 = Optical-Out
- * S/PDIF (bit clear = ADAT, the default).  Bit 6 (EQ for Record) is next
- * in the driver's own upstream follow-up list, not wired to a control
- * yet - the composer below OR's in every tracked bit, structured so that
- * one can be added the same way without another flag-stomping rewrite.
+ * S/PDIF (bit clear = ADAT, the default).  Bit 6 SET means EQ for
+ * Record OFF (bit clear = the inputs reach the computer after their EQ
+ * and low cut, RME's default): Windows session 3 (2026-11-08) took the
+ * Settings dialog as found, ticked, and unticking it wrote 0x0041; the
+ * older cap_eqr table read it the other way round (PROTOCOL.md,
+ * "Disputed").  The driver starts with the bit clear, the word it always
+ * sent.
  */
 #define BF_SETTINGS_CLOCK_INTERNAL	0x0001
 #define BF_SETTINGS_CLOCK_OPTICAL	0x0004
+#define BF_SETTINGS_EQ_RECORD_OFF	0x0040
 #define BF_SETTINGS_OPTICAL_SPDIF	0x0400
 
 /* The "cross" register block within each output: the L-registers sit at
@@ -222,6 +226,25 @@
 #define BF_PANEL_FLASH_OUT		0x48
 #define BF_PANEL_FLASH_SELECT		0x50
 #define BF_PANEL_FLASH_DIM		0x60
+/* DIM held this long = Recall.  TotalMix FX wrote Main's Recall level
+ * 0.99-1.02 s after the 0x60 flash began (it polls every 15-47 ms), and
+ * nothing at press-down or release (cap_s3b, 2026-11-08).
+ */
+#define BF_PANEL_DIM_HOLD_MS		1000
+/* Readback byte0 bit 6 follows the level-meter mode (set = post-FX): it
+ * rose and fell with TotalMix's two meter-mode writes in cap_s3b.  Read
+ * on change only, so a write the bit doesn't echo is not undone.
+ */
+#define BF_PANEL_METERS_POST_FX		0x40
+/* Level meter mode: bit 0x40 of the request-0x17 register that also holds
+ * the AN1/2 bits (0x0400, 0x1000), written with wIdx 0x0040.  TotalMix FX
+ * wrote 0x1040 (post-FX) / 0x1000 (pre-FX) with its 0x1000 bit set at the
+ * time (cap_s3b, 2026-11-08), so the write carries the AN1/2 bits as the
+ * driver holds them, in case wIdx is not a strict mask.  Never written
+ * until the switch is changed (and again after a resume once it has been).
+ */
+#define BF_REG_METER_MODE		0x0040
+#define BF_METER_MODE_POST_FX		0x0040
 #define BF_PANEL_BTN_NONE		0
 #define BF_PANEL_BTN_IN			1
 #define BF_PANEL_BTN_SET		2
@@ -439,7 +462,15 @@ struct snd_usb_babyface {
 	u8 flag_cnt;			/* 0xc000/0x4000/0x8000/0x0000 */
 	struct snd_kcontrol *master_kctl[6];
 	struct snd_kcontrol *dim_press_kctl;
-	u32 dim_press_count;		/* front-panel DIM presses, wraps */
+	u32 dim_press_count;		/* front-panel DIM taps, wraps */
+	struct snd_kcontrol *dim_hold_kctl;
+	u32 dim_hold_count;		/* front-panel DIM holds (Recall), wraps */
+	unsigned long panel_dim_down;	/* jiffies when the DIM flash began */
+	bool panel_dim_held;		/* this DIM press already counted a hold */
+	struct snd_kcontrol *meters_kctl;
+	bool meters_post_fx;		/* level meters after EQ/dynamics: false =
+					 * before (default)
+					 */
 	u16 master[6][2];		/* cached masters, in BF_MASTER_STEP_* */
 	bool muted[6];
 	u16 dim_saved[2];		/* pre-DIM Phones master (out 1 L/R) */
@@ -477,6 +508,7 @@ struct snd_usb_babyface {
 	bool linked;			/* AN1/2 input link */
 	bool clock_optical;		/* clock source: false = Internal (default) */
 	bool optical_spdif;		/* Optical Out: false = ADAT (default) */
+	bool eq_record_off;		/* EQ for Record: false = on (default) */
 	int ref_level;			/* Instr 3/4 ref level, one of the
 					 * BF_REF_LEVEL_* values
 					 * (0 = +4dBu, the default)
@@ -582,6 +614,7 @@ extern const struct snd_pcm_hw_constraint_list bf_rates_constraint;
 /* babyfacepro.c */
 int bf_vendor_write(struct snd_usb_babyface *chip, u8 req, u16 val, u16 idx);
 int bf_settings_write(struct snd_usb_babyface *chip);
+int bf_meter_mode_write(struct snd_usb_babyface *chip, bool post_fx);
 int bf_clock_write(struct snd_usb_babyface *chip);
 int bf_pitch_write(struct snd_usb_babyface *chip, int pitch);
 int bf_vendor_write_cycle(struct snd_usb_babyface *chip, u8 req, u16 val, u16 idx);

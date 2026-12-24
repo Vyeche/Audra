@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.2.1 — Audra's build (2026-12-10)
+
+Everything below, numbered so an installed 0.2.2 is replaced: with the
+same number DKMS kept the old module and none of this loaded (the owner's
+test of Record with EQ, Audra issue #68).
 
 ### Removed
 - **Width, MS Processor Switch and the four Trim Volume controls**, and

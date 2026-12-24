@@ -289,6 +289,70 @@ pub fn help_icon<'a, Message: 'a>(color: Color, scale: f32) -> iced::Element<'a,
         .into()
 }
 
+/// A heart: the way to support the project (GitHub Sponsors), drawn as an
+/// outline so it sits quietly with the bar's other marks.
+pub struct HeartIcon {
+    pub color: Color,
+    pub scale: f32,
+}
+
+impl<Message> canvas::Program<Message> for HeartIcon {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let s = self.scale;
+        let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let line = Stroke::default()
+            .with_color(self.color)
+            .with_width(1.5 * s) // a touch heavier than STROKE: thinner, its diagonals broke up at 100%
+            .with_line_join(canvas::LineJoin::Round);
+        // From the point at the foot, up the left lobe, over the dip, round
+        // the right lobe and back down.
+        let heart = Path::new(|b| {
+            b.move_to(Point::new(c.x, c.y + 6.0 * s));
+            b.bezier_curve_to(
+                Point::new(c.x - 4.0 * s, c.y + 3.0 * s),
+                Point::new(c.x - 8.0 * s, c.y - 0.5 * s),
+                Point::new(c.x - 7.0 * s, c.y - 3.5 * s),
+            );
+            b.bezier_curve_to(
+                Point::new(c.x - 6.0 * s, c.y - 6.5 * s),
+                Point::new(c.x - 1.5 * s, c.y - 7.0 * s),
+                Point::new(c.x, c.y - 3.0 * s),
+            );
+            b.bezier_curve_to(
+                Point::new(c.x + 1.5 * s, c.y - 7.0 * s),
+                Point::new(c.x + 6.0 * s, c.y - 6.5 * s),
+                Point::new(c.x + 7.0 * s, c.y - 3.5 * s),
+            );
+            b.bezier_curve_to(
+                Point::new(c.x + 8.0 * s, c.y - 0.5 * s),
+                Point::new(c.x + 4.0 * s, c.y + 3.0 * s),
+                Point::new(c.x, c.y + 6.0 * s),
+            );
+            b.close();
+        });
+        frame.stroke(&heart, line);
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The heart as an element filling its button.
+pub fn heart_icon<'a, Message: 'a>(color: Color, scale: f32) -> iced::Element<'a, Message> {
+    iced::widget::canvas(HeartIcon { color, scale })
+        .width(iced::Length::Fill)
+        .height(iced::Length::Fill)
+        .into()
+}
+
 /// The gear as an element filling its button.
 pub fn gear_icon<'a, Message: 'a>(color: Color, scale: f32) -> iced::Element<'a, Message> {
     iced::widget::canvas(GearIcon { color, scale })

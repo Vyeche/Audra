@@ -183,6 +183,14 @@ impl DeviceHandle {
         }
     }
 
+    /// The simulated front panel's DIM button held 1 s. Tests only.
+    #[cfg(test)]
+    fn hold_dim_button(&mut self) {
+        if let DeviceHandle::Mock(dev) = self {
+            dev.hold_dim_button();
+        }
+    }
+
     /// What the simulated hardware carries at a crosspoint. Tests only.
     #[cfg(test)]
     pub(crate) fn mock_hardware(&self, channel: ChannelId, output: usize) -> Option<(f32, i8)> {
@@ -368,6 +376,9 @@ impl RmeDevice for DeviceHandle {
     fn take_dim_button_toggle(&mut self) -> bool {
         delegate!(self, take_dim_button_toggle)
     }
+    fn take_dim_button_hold(&mut self) -> bool {
+        delegate!(self, take_dim_button_hold)
+    }
     fn take_outside_joins(&mut self) -> Vec<(ChannelId, usize, i8)> {
         delegate!(self, take_outside_joins)
     }
@@ -385,6 +396,9 @@ impl RmeDevice for DeviceHandle {
     }
     fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_optical_out_format(spdif))
+    }
+    fn set_meters_post_fx(&mut self, on: bool) -> Result<(), tuxmix_core::Error> {
+        delegate!(self, set_meters_post_fx(on))
     }
     fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), tuxmix_core::Error> {
         delegate!(self, set_cue(idx, on))
@@ -1069,8 +1083,11 @@ pub enum Message {
     RowScrolled(usize, f32),
     /// A scroll location marker (manual 21.5.4) sends a row somewhere.
     ScrollRowTo(usize, ScrollTo),
-    /// Right-click on marker 1 or 2: it stores where the row is now.
+    /// A click on an empty marker 1 or 2: it stores where the row is now,
+    /// lined up on the strip at its left edge.
     StoreScrollMark(usize, usize),
+    /// Right-click on a stored marker: it's empty again ("+ Mark").
+    ClearScrollMark(usize, usize),
     /// The colour theme, by index in `theme::themes()`. With the theme by
     /// time of day on, it becomes the theme for the part of the day it is.
     SetTheme(usize),
@@ -1382,6 +1399,8 @@ pub enum Message {
     /// Tips and new tricks on or off (Audra settings → App), and the tips
     /// shown forgotten so they come again.
     SetTips(bool),
+    /// Settings → Remote: the control link on or off (`control.rs`).
+    SetControlLink(bool),
     /// The helper cat beside the tips, on or off.
     SetHelperCat(bool),
     /// Which helper: a figure of the user's own (its folder's name), or
@@ -1400,7 +1419,7 @@ pub enum Message {
     /// How to make a figure (docs/figures/README.md), in the browser.
     FiguresGuide,
     /// Bolt the robot, the built-in example, added and shown.
-    FigureTryExample,
+    FigureTryExample(crate::figure::Example),
     /// The helper cat: poked (a press and release on it), dragged to a
     /// point in the window, let go there (`helper::on_pointer`).
     CatPoke,
@@ -1574,6 +1593,8 @@ pub enum Message {
     OpenRepoUrl,
     /// About's "How to use Audra": the wiki in the browser.
     OpenWikiUrl,
+    /// About's "Support this project": GitHub Sponsors in the browser.
+    OpenSponsorUrl,
     /// About's "Copy details for a bug report": the version, device,
     /// kernel, system and driver on the clipboard (`about::bug_details`).
     CopyBugDetails,
@@ -2529,6 +2550,9 @@ pub struct TuxMix {
     pub notice_sticky_at: Option<Instant>,
     /// The pointer is on the notice, which then stays.
     pub notice_held: bool,
+    /// The note (by its time) the pointer has been on: its glow stops
+    /// (`motion::notice_halo`).
+    pub notice_seen: Option<Instant>,
     /// The open window, if any: none while hidden in the tray.
     pub window_id: Option<window::Id>,
     /// An autostart entry exists (`tray::autostart_enabled`).
@@ -2600,6 +2624,9 @@ pub struct TuxMix {
     pub osc_config: Option<OscConfig>,
     /// `--control`: the automation socket is on (`control.rs`).
     pub control_socket: bool,
+    /// Settings → Remote, "Let Claude drive Audra": the same socket, on at
+    /// every start without `--control` (the owner, 2026-12-10).
+    pub control_link: bool,
     /// Sender for outgoing OSC feedback packets, handed back by the worker
     /// via `Message::OscReady` once it's actually bound and listening.
     /// `None` until then (or always, if OSC isn't enabled) — `notify_osc`
@@ -3481,6 +3508,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         pad_rise_grace: None,
         notice_sticky_at: None,
         notice_held: false,
+        notice_seen: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
         initial_zoom_pending: false,
@@ -3504,6 +3532,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         matrix_pulse: None,
         osc_config,
         control_socket: false,
+        control_link: false,
         osc_tx: None,
         osc_log: VecDeque::new(),
         show_osc_log: false,
@@ -5120,6 +5149,7 @@ pub fn prefs_of(state: &TuxMix) -> crate::prefs::Prefs {
         theme: (state.theme != 0).then(|| theme::themes()[state.theme].id.to_string()),
         theme_auto: state.theme_schedule.on.then_some(true),
         theme_desktop: state.theme_desktop.then_some(true),
+        control_link: state.control_link.then_some(true),
         theme_day: {
             let d = crate::themetime::ThemeSchedule::default();
             (state.theme_schedule.day != d.day).then(|| theme::themes()[state.theme_schedule.day].id.to_string())
@@ -5405,6 +5435,7 @@ pub fn apply_prefs(state: &mut TuxMix, prefs: crate::prefs::Prefs) {
         night_from: prefs.theme_night_from.unwrap_or(defaults.night_from).min(24 * 60 - 1),
     };
     state.theme_desktop = prefs.theme_desktop.unwrap_or(false);
+    state.control_link = prefs.control_link.unwrap_or(false);
     // At launch the theme for now shows at once; fades are for changes.
     state.theme_shown = crate::themetime::wanted(state);
     state.theme_fade = None;
@@ -5479,6 +5510,7 @@ fn changes_prefs(message: &Message) -> bool {
         Message::TrayAnswer(_)
             | Message::RoomEq(_)
             | Message::SetTips(_)
+            | Message::SetControlLink(_)
             | Message::SetHelperCat(_)
             | Message::SetMilestones(_)
             | Message::SetSmallWins(_)
@@ -5512,6 +5544,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetRmsPlus3(_)
             | Message::OverSamples(_)
             | Message::StoreScrollMark(..)
+            | Message::ClearScrollMark(..)
             | Message::SetKeyCommand(..)
             | Message::SetFreeRouting(_)
             | Message::SetMidiEnabled(_)
@@ -5666,13 +5699,13 @@ fn finish_params<'a>(state: &'a TuxMix, mut p: strip::StripParams<'a>) -> strip:
     // active routings marked, the one its fader edits shown.
     if !matches!(p.cid, ChannelId::Output(_)) {
         p.free_route = state.free_routing;
+        p.route_menu_open = state.route_menu_open;
         p.routes = (0..state.device.output_pair_count())
             .map(|pair| strip::RouteChoice {
                 pair,
                 label: crate::sidebar::mix_name(state, pair),
                 active: state.device.volume(p.cid, pair).is_ok_and(|v| v > 0.0),
                 in_field: false,
-                lead: 0,
             })
             .collect();
     }
@@ -6787,10 +6820,15 @@ const UNDO_STACK_CAP: usize = 50;
 /// panel collapse state) aren't part of a `Scene` at all, so those
 /// messages are excluded below not just to avoid noise but because
 /// capturing around them would be a no-op anyway.
-fn is_undoable(message: &Message) -> bool {
+pub(crate) fn is_undoable(message: &Message) -> bool {
     !matches!(
         message,
         Message::Tick
+            // A socket request is not a step itself: what it changes goes
+            // through `update` and takes its own steps, as a click's would
+            // (Fable's review, 2026-12-20: even `rec read` pushed an empty
+            // step, so the owner's next Undo did nothing).
+            | Message::Control(_)
             // The helper cat is never the mix: a pet, a drag, a hover or a
             // menu pick took an undo step that undid nothing (one drag
             // pushed out real history), marked the snapshot changed and was
@@ -6807,7 +6845,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::FigureAddPicked(_)
             | Message::FiguresOpen
             | Message::FiguresGuide
-            | Message::FigureTryExample
+            | Message::FigureTryExample(_)
             | Message::RouteMenu(_)
             | Message::RoomEq(_)
             | Message::ToggleRoomEq
@@ -6870,6 +6908,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::TrickCardClose
             | Message::TrickCardHeld(_)
             | Message::SetTips(_)
+            | Message::SetControlLink(_)
             | Message::SetHelperCat(_)
             | Message::SetMilestones(_)
             | Message::MySetupSave
@@ -6918,6 +6957,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::RowScrolled(..)
             | Message::ScrollRowTo(..)
             | Message::StoreScrollMark(..)
+            | Message::ClearScrollMark(..)
             | Message::SetKeyCommand(..)
             | Message::SetFreeRouting(_)
             | Message::SetMidiEnabled(_)
@@ -7000,6 +7040,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::MonitorMoreOpen(_)
             | Message::OpenRepoUrl
             | Message::OpenWikiUrl
+            | Message::OpenSponsorUrl
             | Message::CopyBugDetails
             | Message::Undo
             | Message::Redo
@@ -7106,7 +7147,12 @@ fn locked_out(state: &TuxMix, message: &Message) -> bool {
         // Cough never changes the mix, and its release must always land.
         | Message::Cough(_)
         | Message::CoughKey(_)
-        | Message::CoughLetGo => false,
+        | Message::CoughLetGo
+        // The control socket's own requests: each refuses a mix change
+        // under the lock itself and sends a press through `update`, which
+        // holds it as a click; a read must still answer (Fable's review,
+        // 2026-12-20: every request was held, reads included, unanswered).
+        | Message::Control(_) => false,
         _ if only_listens(state, message) => false,
         // Switching the S button's mode releases every solo, which is a
         // mix change; with only PFL on (listening) it is not.
@@ -7151,8 +7197,7 @@ fn only_listens(state: &TuxMix, message: &Message) -> bool {
 
 /// Whether `message` can only do something on a connection that speaks
 /// RME's own protocol: the setters behind `require_proprietary` in the ALSA
-/// backend (`babyface.rs`), plus `set_eq_for_record`, which that backend
-/// does not implement at all. Everything else in the app (routing, gains,
+/// backend (`babyface.rs`), `set_eq_for_record` among them. Everything else in the app (routing, gains,
 /// preamps, clock, meters, scenes, the sidebar's own state) works in either
 /// personality, so this is deliberately not a general "may the UI do this"
 /// list. The renderers hide the controls these carry, and `update` drops the
@@ -7866,6 +7911,15 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
                     let _ = update(state, message);
                 }
             }
+            // Held 1 s: Recall, as in TotalMix (issue #8), through `update`
+            // so the lock, Undo and the glide up apply. Only while the
+            // button does Dim: given another job, a hold does nothing
+            // (Opus's review: Recall can raise Main and end Talkback).
+            if state.device.take_dim_button_hold()
+                && state.key_commands[crate::keycommands::DIM_BUTTON] == crate::keycommands::KeyAction::Dim
+            {
+                let _ = update(state, Message::RecallMain);
+            }
             if panel_fingerprint(state) != before {
                 // The front panel moved a level, a mute or the dim: show
                 // it at the fast rate while it keeps moving.
@@ -8428,13 +8482,39 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::StoreScrollMark(row, k) => {
             if row < 3 && k < 2 {
-                state.scroll_marks[row][k] = Some(state.row_scroll[row]);
                 // The strip at the row's left edge, as last drawn: the
-                // marker's name.
+                // marker's name, and where it goes back to, lined up on
+                // that strip's edge (the owner, #73: it named one strip
+                // and came back to a sliver of the one before).
                 let at = leftmost_strip(row);
-                state.scroll_mark_strips[row][k] = at;
-                let place = at.map_or_else(|| "this spot".to_string(), |c| strip_display_name(state, c));
-                state.notice = Some((format!("Marked {place}: click the mark to come back here; right-click it to move it."), Instant::now()));
+                let x = match at {
+                    Some((_, from_left)) => (state.row_scroll[row] + from_left).max(0.0),
+                    None => state.row_scroll[row],
+                };
+                state.scroll_marks[row][k] = Some(x);
+                state.scroll_mark_strips[row][k] = at.map(|(c, _)| c);
+                let place = at.map_or_else(|| "this spot".to_string(), |(c, _)| strip_display_name(state, c));
+                state.notice = Some((format!("Marked {place}: click the mark to come back here; right-click it to clear it."), Instant::now()));
+                // The row lines up on it now, so what's named is what shows.
+                if (x - state.row_scroll[row]).abs() > 0.5 {
+                    if let Some(&id) = ROW_SCROLL_IDS.get(row) {
+                        return iced::widget::operation::scroll_to(id, iced::widget::scrollable::AbsoluteOffset { x, y: 0.0 });
+                    }
+                }
+            }
+        }
+        Message::ClearScrollMark(row, k) => {
+            if row < 3 && k < 2 && state.scroll_marks[row][k].is_some() {
+                let was = state.scroll_mark_strips[row][k].map(|c| strip_display_name(state, c));
+                state.scroll_marks[row][k] = None;
+                state.scroll_mark_strips[row][k] = None;
+                state.notice = Some((
+                    match was {
+                        Some(n) => format!("Mark on {n} cleared: click + Mark to set it again."),
+                        None => "Mark cleared: click + Mark to set it again.".to_string(),
+                    },
+                    Instant::now(),
+                ));
             }
         }
         Message::ScrollRowTo(row, to) => {
@@ -9365,7 +9445,13 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
                 let _ = crate::control_room::sync_solo(state, false);
             }
         }
-        Message::NoticeHeld(held) => state.notice_held = held,
+        Message::NoticeHeld(held) => {
+            state.notice_held = held;
+            // Seen on the way in, and on the way out too: a note that
+            // changed under the pointer (its Undo pressed) was seen there
+            // (Fable's review).
+            state.notice_seen = state.notice.as_ref().map(|(_, at)| *at);
+        }
         Message::KeyShortcut(..) | Message::Switched(..) => {}
         Message::TrickCardClose => {
             state.trick_card = None;
@@ -9403,6 +9489,19 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
                 crate::sounds::play(crate::sounds::Sound::Rise(0), state.ui_sound_db - 4.0);
             }
         }
+        Message::SetControlLink(on) => {
+            state.control_link = on;
+            state.notice = Some((
+                if on {
+                    "Claude can drive Audra now: press keys, split and pan strips, set levels (never above 0 dB). Switch it off in Settings → Remote.".to_string()
+                } else if state.control_socket {
+                    "The control link stays on until Audra restarts: it was started with --control.".to_string()
+                } else {
+                    "Claude can't drive Audra any more.".to_string()
+                },
+                Instant::now(),
+            ));
+        }
         Message::SetTips(on) => {
             state.tips = on;
             if !on {
@@ -9423,7 +9522,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::FigureAddPicked(None) => {}
         Message::FigureAddPicked(Some(from)) => figure_added(state, crate::figure::add(&from)),
-        Message::FigureTryExample => figure_added(state, crate::figure::add_example()),
+        Message::FigureTryExample(which) => figure_added(state, crate::figure::add_example(which)),
         Message::FiguresOpen => {
             if let Some(dir) = crate::figure::dir() {
                 let _ = std::fs::create_dir_all(&dir);
@@ -10396,6 +10495,10 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::SetFreeRouting(on) => state.free_routing = on,
         Message::SetStripRoute(cid, pair) => {
+            // A pick closes the list without its on_close (iced 0.14 sends
+            // that only for a click away): else every routing tip stayed
+            // shut after a pick (Fable's review, 2026-12-10).
+            state.route_menu_open = false;
             if pair < state.device.output_pair_count() {
                 // Submix mode: the field picks the mix being edited, as a
                 // click on that output does.
@@ -10548,6 +10651,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         }
         Message::OpenRepoUrl => open_url(about::REPO_URL),
         Message::OpenWikiUrl => open_url(about::WIKI_URL),
+        Message::OpenSponsorUrl => open_url(about::SPONSOR_URL),
         Message::CopyBugDetails => {
             let details = about::bug_details(state);
             state.notice = Some(("Copied the details: paste them into the issue form, under what happened.".to_string(), Instant::now()));
@@ -11319,6 +11423,7 @@ fn plain_name(what: &str) -> String {
         "set_ms_proc" => "M/S processing",
         "set_source_width" => "Width",
         "set_eq_for_record" => "Record with EQ",
+        "set_meters_post_fx" => "Meters after EQ",
         "set_clock_source" => "The clock source",
         "align_linked_pairs" => "The linked pairs",
         "set_fx_return" => "The FX return",
@@ -11528,8 +11633,8 @@ pub fn subscription(state: &TuxMix) -> Subscription<Message> {
     if state.theme_desktop {
         subs.push(Subscription::run(crate::themetime::desktop_scheme));
     }
-    // Only with `--control`: see `control.rs`.
-    if state.control_socket {
+    // Only with `--control` or the Remote tab's switch: see `control.rs`.
+    if state.control_socket || state.control_link {
         subs.push(Subscription::run_with(state.device.is_mock(), crate::control::worker));
     }
     Subscription::batch(subs)
@@ -11877,7 +11982,7 @@ pub fn view(state: &TuxMix, _window: window::Id) -> Element<'_, Message> {
     // In the column's own slot while it is open (`notice_card`); over the
     // window's foot only while it is folded to its rail.
     if let Some((text, _)) = state.notice.as_ref().filter(|_| !state.sidebar_open) {
-        base = stack(vec![base, notice_toast(text, notice_key(state), pinned_heads_below(state), state.ui_scale)])
+        base = stack(vec![base, notice_toast(text, notice_key(state), pinned_heads_below(state), crate::motion::notice_halo(state), state.ui_scale)])
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
@@ -12445,7 +12550,9 @@ fn pitch_row(state: &TuxMix) -> Element<'static, Message> {
         row![
             container(words).width(Length::Fill),
             knob(Knob {
-                readout: crate::widgets::knob::Readout::OnFace,
+                // Under the knob, as the EQ's: "+0.0%" ran past the cap's
+                // edge on the face (UI audit 2026-12-10).
+                readout: crate::widgets::knob::Readout::Below,
                 tint: None,
                 value: pitch,
                 range: (-5.0, 5.0),
@@ -12889,9 +12996,9 @@ pub(crate) fn pinned_heads_below_px(state: &TuxMix) -> f32 {
 /// The notice at the window's foot: it stays while the pointer is on it,
 /// and closes with its × (an error stays until then). `above` folded
 /// rows' heads are pinned at the foot; it stands over them.
-fn notice_toast<'a>(message: &'a str, undo: Option<NoticeKey<'a>>, above: usize, scale: f32) -> Element<'a, Message> {
+fn notice_toast<'a>(message: &'a str, undo: Option<NoticeKey<'a>>, above: usize, halo: f32, scale: f32) -> Element<'a, Message> {
     // A strip panel hanging past its row stops above it (`overhang::keep_clear`).
-    container(crate::widgets::overhang::keep_clear(notice_card(message, undo, scale)))
+    container(crate::widgets::overhang::keep_clear(notice_card(message, undo, halo, scale)))
     .padding(iced::Padding {
         bottom: (theme::SPACE_XL + above as f32 * FOLDED_FLOOR_H) * scale,
         ..iced::Padding::new(theme::SPACE_XL * scale)
@@ -13130,7 +13237,7 @@ pub(crate) fn notice_key_w(state: &TuxMix) -> f32 {
     }
 }
 
-pub(crate) fn notice_card<'a>(message: &'a str, key: Option<NoticeKey<'a>>, scale: f32) -> Element<'a, Message> {
+pub(crate) fn notice_card<'a>(message: &'a str, key: Option<NoticeKey<'a>>, halo: f32, scale: f32) -> Element<'a, Message> {
     let (label, press, tip) = match key {
         Some(NoticeKey::Undo(tip)) => ("Undo", Message::Undo, tip),
         Some(NoticeKey::OpenFolder) => ("Open folder", Message::NoticeOpenFolder, "Show the recording in the file manager"),
@@ -13203,7 +13310,7 @@ pub(crate) fn notice_card<'a>(message: &'a str, key: Option<NoticeKey<'a>>, scal
             // page's own tone and its hairline read 1.2-1.4 (critique #92 B),
             // and on Daylight its white face over the page read 1.24 and its
             // hairline 1.33, a soft shadow its only mark (critique #99 B).
-            .style(|t: &iced::Theme| {
+            .style(move |t: &iced::Theme| {
                 let mut style = theme::dialog(t);
                 style.border.color = theme::firm_edge();
                 // (1.5 px: on a half pixel a 1 px edge split over two
@@ -13214,6 +13321,16 @@ pub(crate) fn notice_card<'a>(message: &'a str, key: Option<NoticeKey<'a>>, scal
                 // read 2.11 there (critiques #102 to #105 B).
                 if !theme::dark_theme() {
                     style.shadow = iced::Shadow { color: Color { a: 0.18, ..Color::BLACK }, offset: iced::Vector::new(0.0, 4.0), blur_radius: 14.0 };
+                }
+                // A new note's glow, until it's seen (`motion::notice_halo`):
+                // the accent, soft, breathing out from the rim.
+                if halo > 0.0 {
+                    style.shadow = iced::Shadow {
+                        color: Color { a: 0.5 * halo, ..theme::accent() },
+                        offset: iced::Vector::new(0.0, 0.0),
+                        blur_radius: (6.0 + 12.0 * halo) * scale,
+                    };
+                    style.border.color = theme::mix_colors(theme::firm_edge(), theme::accent(), 0.6 * halo);
                 }
                 style
             }),
@@ -13577,7 +13694,7 @@ fn settings_panel(state: &TuxMix) -> Element<'_, Message> {
                 }
             }
             SettingsPage::Look => column![appearance_section(state), motion_sound_section(state)],
-            SettingsPage::Remote => column![key_commands_section(state), midi_section(state)],
+            SettingsPage::Remote => column![key_commands_section(state), midi_section(state), control_link_section(state)],
             SettingsPage::App => column![background(), recordings_section(state), learning_section(state), reset_mix_section(state)],
         }
         .spacing(theme::SPACE_XL * scale)
@@ -14904,7 +15021,8 @@ fn figure_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         // Something to try at once: Bolt, built in (Fable's review: the
         // words led with "figure.json" and gave nothing to try).
         let keys = row![
-            verb_key("Try Bolt the robot", Message::FigureTryExample, scale),
+            verb_key("Try Bolt the robot", Message::FigureTryExample(crate::figure::Example::Bolt), scale),
+            verb_key("Try Biscuit the puppy", Message::FigureTryExample(crate::figure::Example::Biscuit), scale),
             verb_key("Add a figure\u{2026}", Message::FigureAdd, scale),
             verb_key("How to make one", Message::FiguresGuide, scale),
         ]
@@ -14950,6 +15068,27 @@ fn figure_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         }
     }
     col.push(keys).into()
+}
+
+/// Claude's control link (`control.rs`): a switch, kept across starts, so
+/// a Claude session can drive Audra for checks at the unit (the owner,
+/// 2026-12-10: "add a feature in settings in the gear area to enable
+/// control mcp mode ... wont need a special toggle in command line").
+fn control_link_section(state: &TuxMix) -> Element<'_, Message> {
+    let scale = state.ui_scale;
+    let on = state.control_link || state.control_socket;
+    column![
+        settings_head("Help from Claude", scale),
+        switch_row_note(
+            "Let Claude drive Audra",
+            "A Claude session on this computer can press keys, split and pan strips and set levels (never above 0 dB), to run checks at the unit for you. Only programs you run can reach it.",
+            on,
+            Some(Message::SetControlLink(!on)),
+            scale,
+        ),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .into()
 }
 
 /// Learning as you go (`tricks`): the cards' switch, how many tricks are
@@ -15400,6 +15539,8 @@ thread_local! {
     /// layout (`top_bar`).
     static TOP_BAR_FREE_W: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static TOP_BAR_CHIP_W: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// Whether the support heart showed at the last layout (`heart_shows`).
+    static TOP_BAR_HEART: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// The top bar's memory between frames (`bar_step`): the measured cut
     /// and the label's hold.
     static TOP_BAR_MEMORY: std::cell::Cell<BarMemory> = const { std::cell::Cell::new(BarMemory::NEW) };
@@ -15651,6 +15792,20 @@ mod bar_step_tests {
     }
 }
 
+/// Whether the top bar's support heart shows this frame. Before the bar is
+/// measured, on a window wide enough for everything; then, while it shows,
+/// as long as the bar keeps some free space; once stepped aside, only when
+/// the free space would hold it with a margin, so it never flickers.
+fn heart_shows(was: bool, measured: bool, free: f32, heart_w: f32, window_w: f32) -> bool {
+    if !measured {
+        window_w >= 900.0
+    } else if was {
+        free > 0.0
+    } else {
+        free >= heart_w + 8.0
+    }
+}
+
 fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     let scale = state.ui_scale;
 
@@ -15686,6 +15841,20 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         None => 0.0,
     };
     let fixed = (80.0 + label_w + 232.0 + 3.0 * 28.0 + 5.0 * theme::SPACE_XXL + 2.0 * theme::SPACE_XL + rec_extra) * scale;
+    // The support heart (one more 28 px key and its gap) shows while the
+    // bar has room left over for it, measured: on the narrowest windows it
+    // steps aside before the gear is pushed off the end (the 640 px
+    // capture, 2026-12-20), and About still has the link.
+    let heart_w = (28.0 + theme::SPACE_XXL) * scale;
+    let show_heart = heart_shows(
+        TOP_BAR_HEART.with(std::cell::Cell::get),
+        TOP_BAR_CHIP_W.with(std::cell::Cell::get) > 0.0,
+        TOP_BAR_FREE_W.with(std::cell::Cell::get),
+        heart_w,
+        state.window_width,
+    );
+    TOP_BAR_HEART.with(|c| c.set(show_heart));
+    let fixed = if show_heart { fixed + heart_w } else { fixed };
     // Plain words under the tabs (the owner's pick, 2026-11-23), only where
     // the bar has room for them and the chip's full line beside them
     // (about 130 px for " · 48 kHz · Internal"): the tabs widen by about
@@ -15722,7 +15891,7 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
             let on = state.view == view;
             column![
                 text(name).font(theme::SANS_SEMI).size(theme::TEXT_MD * scale),
-                text(words).size(theme::TEXT_SM * 0.92 * scale).color(if on { theme::on_active() } else { theme::text_sec() }),
+                text(words).size(theme::TEXT_SM * scale).color(if on { theme::on_active() } else { theme::text_sec() }),
             ]
             .align_x(iced::Alignment::Center)
             .into()
@@ -15934,6 +16103,19 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         },
         scale,
     );
+    // Support the project (the owner, 2026-12-20: "it should be in visible
+    // sight"): a heart beside Help, so the Sponsors page is one click from
+    // every view, not only from About.
+    let sponsor = hint(
+        button(crate::widgets::strip_icons::heart_icon(theme::readable_on_floors(theme::accent()), scale))
+            .padding(0)
+            .width(Length::Fixed(28.0 * scale))
+            .height(Length::Fixed(28.0 * scale))
+            .style(theme::icon_button(false))
+            .on_press(Message::OpenSponsorUrl),
+        "Support this project: opens Audra's GitHub Sponsors page in your browser",
+        scale,
+    );
     // Record (issue #28): one press records the input Quick setup works on
     // to a file; lit with the running time while it records. A drawn dot,
     // red at rest as a recorder's is.
@@ -16066,6 +16248,9 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
     bar = bar.push(record);
     bar = bar.push(speaker);
     bar = bar.push(lock);
+    if show_heart {
+        bar = bar.push(sponsor);
+    }
     bar = bar.push(help);
     bar = bar.push(settings);
     bar = bar.push(session);
@@ -16209,7 +16394,11 @@ fn row_name_lines(state: &TuxMix, cids: &[ChannelId]) -> u8 {
         .filter(|cid| !state.collapsed.contains(cid))
         .map(|&cid| {
             let name = strip_display_name(state, cid);
-            let tag = strip::shown_tag(&name, strip_params(state, cid, state.sel_out).type_tag);
+            // LOOP takes the tag's place late (`finish_params`): counted
+            // here too, or its chip was squeezed into the line under the
+            // name (the owner, 2026-12-10: "loop is strangly squeezed").
+            let looped = matches!(cid, ChannelId::Input(i) if input_looped(state, i));
+            let tag = if looped { Some("LOOP") } else { strip::shown_tag(&name, strip_params(state, cid, state.sel_out).type_tag) };
             // A mic's room for PAD, kept whether PAD is on or not, so
             // switching it never re-lays the row (the advisor: a long name
             // that spells MIC shows no tag at rest, and PAD's could take a
@@ -16623,7 +16812,9 @@ pub(crate) fn width_row(state: &TuxMix, cid: ChannelId, scale: f32) -> Element<'
             row![
                 container(words).width(Length::Fill),
                 crate::widgets::knob::knob(crate::widgets::knob::Knob {
-                    readout: crate::widgets::knob::Readout::OnFace,
+                    // Under the knob: "+1.00" ran past the cap's edge on
+                    // the face (UI audit 2026-12-10).
+                    readout: crate::widgets::knob::Readout::Below,
                     tint: None,
                     value: w,
                     range: (-1.0, 1.0),
@@ -16916,6 +17107,7 @@ pub(crate) fn strip_params<'a>(
         trim_marks: Vec::new(),
         routes: Vec::new(),
         free_route: false,
+        route_menu_open: false,
         fx_mini: None,
         fx_key: false,
         pfl_mode: false,
@@ -17538,8 +17730,9 @@ fn responsive_row<'a>(
 
 /// The strip drawn furthest left in strip row `row` (0 the inputs, 1 the
 /// playback, 2 the outputs) in the newest frame, by its drawn box
-/// (`widgets::overhang::spots`).
-fn leftmost_strip(row: usize) -> Option<ChannelId> {
+/// (`widgets::overhang::spots`), and how far its left edge is from the
+/// row's (negative when cut off there; `overhang::lane_spots`).
+fn leftmost_strip(row: usize) -> Option<(ChannelId, f32)> {
     let range = (row as u32 * 1000)..(row as u32 * 1000 + 1000);
     let spots: Vec<(u32, iced::Rectangle)> = crate::widgets::overhang::spots().into_iter().filter(|(k, _)| range.contains(k)).collect();
     // At least half a strip in sight: one nearly scrolled away isn't
@@ -17549,10 +17742,14 @@ fn leftmost_strip(row: usize) -> Option<ChannelId> {
         .into_iter()
         .filter(|(_, r)| r.width >= 0.5 * full && r.width > 8.0)
         .min_by(|a, b| a.1.x.total_cmp(&b.1.x))
-        .map(|(k, _)| match row {
-            0 => ChannelId::Input(k as usize),
-            1 => ChannelId::Playback((k - 1000) as usize),
-            _ => ChannelId::Output((k - 2000) as usize),
+        .map(|(k, _)| {
+            let from_left = crate::widgets::overhang::lane_spots().into_iter().find(|(l, _)| *l == k).map_or(0.0, |(_, r)| r.x);
+            let id = match row {
+                0 => ChannelId::Input(k as usize),
+                1 => ChannelId::Playback((k - 1000) as usize),
+                _ => ChannelId::Output((k - 2000) as usize),
+            };
+            (id, from_left)
         })
 }
 
@@ -17602,8 +17799,8 @@ fn scroll_markers(state: &TuxMix, row: usize, scale: f32) -> Element<'_, Message
         let label = mark_label(state, row, k);
         let tip = match (stored, &name) {
             (false, _) => "Mark this spot in the row: click, then click the mark later to come back".to_string(),
-            (true, Some(n)) => format!("Click: back to {n}. Right-click: move this mark to where the row is now"),
-            (true, None) => "Click: come back here. Right-click: move this mark to where the row is now".to_string(),
+            (true, Some(n)) => format!("Click: back to {n}. Right-click: clear this mark"),
+            (true, None) => "Click: come back here. Right-click: clear this mark".to_string(),
         };
         crate::widgets::strip::hint_text(
             iced::widget::mouse_area(
@@ -17616,7 +17813,9 @@ fn scroll_markers(state: &TuxMix, row: usize, scale: f32) -> Element<'_, Message
                     // page numbers (critique #89 A P3-1).
                     .on_press(if stored { Message::ScrollRowTo(row, ScrollTo::Mark(k)) } else { Message::StoreScrollMark(row, k) }),
             )
-            .on_right_press(Message::StoreScrollMark(row, k)),
+            // Right-click clears a stored mark (the owner, #73: "not clear
+            // how to reset it"); an empty one sets, as a click.
+            .on_right_press(if stored { Message::ClearScrollMark(row, k) } else { Message::StoreScrollMark(row, k) }),
             tip,
             scale,
         )
@@ -20946,8 +21145,12 @@ fn mixer_view(state: &TuxMix) -> Element<'_, Message> {
                 .spacing(theme::SPACE_LG)
                 .width(Length::Fixed(pb_width)),
             )
-            .padding([theme::SPACE_LG, theme::SPACE_XL])
-            .width(Length::Fill),
+            // Its own width, not Fill: a Fill child made the whole row
+            // Fill, so beside the cat's floor (Fill, in `responsive_row`)
+            // the row got half the band and the playback strips were cut
+            // to a sliver (the owner, 2026-12-09, AN1/2 linked). The band
+            // below carries the playback tone to the window's edge.
+            .padding([theme::SPACE_LG, theme::SPACE_XL]),
         ];
         // The band itself is the playback tone, so playback's ground runs the
         // band's full height beside the (taller) inputs floor.
@@ -22507,8 +22710,10 @@ mod tests {
     #[test]
     fn eq_for_record_and_optical_out_format_toggles_reach_device_settings() {
         let mut state = new(true, None, None);
-        assert!(!state.device.settings().eq_for_record);
+        assert!(state.device.settings().eq_for_record, "on by default, as RME ships it");
         assert!(!state.device.settings().optical_out_spdif);
+        let _ = update(&mut state, Message::EqForRecordChanged(false));
+        assert!(!state.device.settings().eq_for_record);
 
         let _ = update(&mut state, Message::EqForRecordChanged(true));
         assert!(state.device.settings().eq_for_record);
@@ -24145,6 +24350,47 @@ mod tests {
         assert!(!state.control_room.is_dimmed());
         super::settle_glides(&mut state); // letting go eases back (the owner's pick)
         assert!((state.device.outputs()[ch].volume - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn holding_the_units_dim_button_recalls_main_and_never_dims() {
+        let mut state = new(true, None, None);
+        let ch = crate::control_room::main_channels(&state)[0];
+        let _ = update(&mut state, Message::VolumeChanged(ChannelId::Output(ch), ch, 0.8));
+        let recall = 10f32.powf(state.control_room.recall_db / 20.0);
+        state.device.hold_dim_button();
+        let _ = update(&mut state, Message::Tick);
+        assert!(!state.control_room.is_dimmed(), "a hold is not a press");
+        super::settle_glides(&mut state);
+        assert!((state.device.outputs()[ch].volume - recall).abs() < 1e-4);
+        assert!(!state.device.take_dim_button_hold(), "reported once");
+
+        // Dimmed, then held: from the dimmed level straight to Recall's,
+        // never back up to 0.8 on the way.
+        let _ = update(&mut state, Message::VolumeChanged(ChannelId::Output(ch), ch, 0.8));
+        state.device.press_dim_button();
+        let _ = update(&mut state, Message::Tick);
+        assert!(state.control_room.is_dimmed());
+        state.device.hold_dim_button();
+        let _ = update(&mut state, Message::Tick);
+        assert!(!state.control_room.is_dimmed(), "Recall ends Dim");
+        let mut peak: f32 = 0.0;
+        for _ in 0..400 {
+            peak = peak.max(state.device.outputs()[ch].volume);
+            let _ = update(&mut state, Message::Tick);
+        }
+        super::settle_glides(&mut state);
+        peak = peak.max(state.device.outputs()[ch].volume);
+        assert!((state.device.outputs()[ch].volume - recall).abs() < 1e-4);
+        assert!(peak <= recall + 1e-4, "never up to your level first: {peak}");
+
+        // Given another job (Talkback here), a hold leaves Main alone.
+        state.key_commands[crate::keycommands::DIM_BUTTON] = crate::keycommands::KeyAction::Talkback;
+        let _ = update(&mut state, Message::VolumeChanged(ChannelId::Output(ch), ch, 0.8));
+        state.device.hold_dim_button();
+        let _ = update(&mut state, Message::Tick);
+        super::settle_glides(&mut state);
+        assert!((state.device.outputs()[ch].volume - 0.8).abs() < 1e-4, "no Recall");
     }
 
     #[test]
@@ -26425,6 +26671,30 @@ mod scroll_marker_tests {
         // Out of range is ignored rather than a panic.
         let _ = update(&mut state, Message::StoreScrollMark(7, 0));
         let _ = update(&mut state, Message::RowScrolled(9, 1.0));
+        // Right-click clears it, and says so (the owner, #73).
+        let _ = update(&mut state, Message::ClearScrollMark(2, 1));
+        assert_eq!(state.scroll_marks[2], [None, None]);
+        assert_eq!(mark_label(&state, 2, 1), "+ Mark");
+        assert!(state.notice.as_ref().is_some_and(|(t, _)| t.contains("cleared")));
+        assert!(!is_undoable(&Message::ClearScrollMark(2, 1)));
+        let _ = update(&mut state, Message::ClearScrollMark(7, 0));
+    }
+
+    #[test]
+    fn a_mark_lines_up_on_the_strip_it_names() {
+        // The owner, #73: it named IN3/4 and came back to a sliver of
+        // AN1/2 before it. Strip 1 (IN3/4) drawn 18px in from the row's
+        // left, AN1/2 only a sliver: the mark is IN3/4's edge.
+        use crate::widgets::overhang::{test_lane_spot, test_spot};
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::RowScrolled(0, 100.0));
+        test_spot(0, iced::Rectangle { x: 40.0, y: 0.0, width: 18.0, height: 400.0 });
+        test_spot(1, iced::Rectangle { x: 58.0, y: 0.0, width: 110.0, height: 400.0 });
+        test_lane_spot(0, iced::Rectangle { x: -92.0, y: 0.0, width: 110.0, height: 400.0 });
+        test_lane_spot(1, iced::Rectangle { x: 18.0, y: 0.0, width: 110.0, height: 400.0 });
+        let _ = update(&mut state, Message::StoreScrollMark(0, 0));
+        assert_eq!(state.scroll_mark_strips[0][0], Some(ChannelId::Input(1)));
+        assert_eq!(state.scroll_marks[0][0], Some(118.0));
     }
 }
 
@@ -27694,9 +27964,35 @@ mod free_routing_tests {
     }
 
     #[test]
+    fn a_pick_from_the_routing_list_lets_its_tips_back() {
+        // iced sends on_close only for a click away, not for a pick (Fable's
+        // review): the flag that shuts the routing tips clears on the pick.
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::RouteMenu(true));
+        let _ = update(&mut state, Message::SetStripRoute(ChannelId::Input(0), 0));
+        assert!(!state.route_menu_open);
+    }
+
+    #[test]
+    fn a_looped_inputs_loop_tag_gets_its_header_line() {
+        // The owner, 2026-12-10: "loop is strangly squeezed": LOOP takes the
+        // tag's place after the row has counted its lines.
+        use tuxmix_core::RmeDevice;
+        let mut state = new(true, None, None);
+        let i = (0..state.device.inputs().len()).find(|&i| strip_display_name(&state, ChannelId::Input(i)).starts_with("ADAT3")).expect("ADAT3/4");
+        let cids = [ChannelId::Input(i)];
+        let before = row_name_lines(&state, &cids);
+        state.device.set_loopback(i / 2, true).expect("loop on (by output pair)");
+        assert!(input_looped(&state, i), "the input reads as looped");
+        let name = strip_display_name(&state, ChannelId::Input(i));
+        let want = strip::name_lines(&name, Some("LOOP"));
+        assert_eq!(row_name_lines(&state, &cids), want.max(before), "the row makes room for LOOP");
+    }
+
+    #[test]
     fn the_routing_field_shows_the_name_and_its_list_marks_where_it_plays() {
-        let choice = |active, in_field| strip::RouteChoice { pair: 1, label: "Phones 3/4".into(), active, in_field, lead: 0 };
-        assert_eq!(choice(true, true).to_string(), "Phones 3/4", "no mark in the closed field");
+        let choice = |active, in_field| strip::RouteChoice { pair: 1, label: "Phones 3/4".into(), active, in_field };
+        assert_eq!(choice(true, true).to_string(), "", "the closed field draws no text: the name stands over it, centred");
         assert_eq!(choice(true, false).to_string(), "\u{203a}Phones\u{200a}3/4", "a slim arrow and a hair space, so the name fits the list");
         assert_eq!(choice(true, true), choice(false, false), "the same entry by its pair");
     }
@@ -30090,10 +30386,25 @@ mod findability_tests {
     }
 
     #[test]
+    fn the_support_heart_steps_aside_only_when_the_bar_is_full() {
+        // Unmeasured: by the window's width.
+        assert!(heart_shows(true, false, 0.0, 44.0, 1280.0));
+        assert!(!heart_shows(true, false, 0.0, 44.0, 640.0));
+        // Showing: stays while any room is left, goes when none is.
+        assert!(heart_shows(true, true, 1.0, 44.0, 780.0));
+        assert!(!heart_shows(true, true, 0.0, 44.0, 640.0));
+        // Stepped aside: back only with room for it and a margin (no flicker).
+        assert!(!heart_shows(false, true, 44.0, 44.0, 700.0));
+        assert!(heart_shows(false, true, 60.0, 44.0, 800.0));
+    }
+
+    #[test]
     fn the_wiki_link_is_not_an_undo_step() {
         assert!(!is_undoable(&Message::OpenWikiUrl));
+        assert!(!is_undoable(&Message::OpenSponsorUrl));
         assert!(!is_undoable(&Message::CopyBugDetails));
         assert!(about::WIKI_URL.starts_with("https://"));
+        assert_eq!(about::SPONSOR_URL, "https://github.com/sponsors/Vyeche");
     }
 }
 

@@ -1434,6 +1434,21 @@ pub fn on_words(state: &TuxMix) -> &'static str {
     }
 }
 
+/// Both effects named (both on, or neither): the plural.
+fn both_or_neither(state: &TuxMix) -> bool {
+    state.fx.reverb_on == state.fx.echo_on
+}
+
+/// `on_words` with its verb: "Reverb is", "Reverb and Echo are".
+fn on_words_verb(state: &TuxMix, one: &str, both: &str) -> String {
+    format!("{} {}", on_words(state), if both_or_neither(state) { both } else { one })
+}
+
+/// What `on_words` names, as an object: "it" or "them".
+fn it_them(state: &TuxMix) -> &'static str {
+    if both_or_neither(state) { "them" } else { "it" }
+}
+
 pub fn block_past_mute(state: &TuxMix, pair: usize) -> Option<Block> {
     block_with(state, pair, false)
 }
@@ -1594,10 +1609,12 @@ fn status(state: &TuxMix) -> Option<Status> {
             };
             (line, Some(("Make it heard", Message::FxMakeHeard(pair))), false, true)
         }
+        // The effect that's on by name, as the other lines say it (issue
+        // #69: "Reverb and Echo" with only the Reverb on).
         Some(Block::SendFollowsDown) => (
             match state.fx_send_follow {
-                SendFollow::Main => "Reverb and Echo hear nothing yet: AN1/2 is down in the Main mix, and its FX send follows it.".into(),
-                _ => "Reverb and Echo hear nothing yet: AN1/2 is down in every mix, and its FX send follows its faders.".into(),
+                SendFollow::Main => format!("{} nothing yet: AN1/2 is down in the Main mix, and its FX send follows it.", on_words_verb(state, "hears", "hear")),
+                _ => format!("{} nothing yet: AN1/2 is down in every mix, and its FX send follows its faders.", on_words_verb(state, "hears", "hear")),
             },
             None,
             false,
@@ -1615,7 +1632,7 @@ fn status(state: &TuxMix) -> Option<Status> {
                     Some(Block::SendFollowsDown) => format!("Mute FX is holding {fx} off {mix}, and AN1/2 is down, so nothing feeds it."),
                     // The driver too, so Release isn't the whole fix
                     // (OpenCode's job 73).
-                    Some(Block::NoEngine) => format!("Mute FX is holding {fx} off {mix}, and this Babyface driver can't play them back anyway."),
+                    Some(Block::NoEngine) => format!("Mute FX is holding {fx} off {mix}, and this Babyface driver can't play {} back anyway.", it_them(state)),
                     // In the simulation, as every other line there says
                     // (OpenCode's job 73).
                     _ if mock => format!("Mute FX is holding {fx} off {mix}. (The\u{a0}simulation plays no effects.)"),
@@ -1640,7 +1657,12 @@ fn status(state: &TuxMix) -> Option<Status> {
         // driver without the FX pair's arm (fixed by the driver's "FX Engine
         // Switch", 2026-11-09).
         Some(Block::NoEngine) => (
-            "Reverb and Echo are running, but this Babyface driver can't play them back on the unit, so they aren't heard. Install the newer driver (see the README).".into(),
+            format!(
+                "{} running, but this Babyface driver can't play {} back on the unit, so {} heard. Install the newer driver (see the README).",
+                on_words_verb(state, "is", "are"),
+                it_them(state),
+                if both_or_neither(state) { "they aren't" } else { "it isn't" }
+            ),
             None,
             true,
             true,
@@ -1694,6 +1716,26 @@ pub(crate) fn page_key_for_tests(state: &TuxMix) -> Option<(&'static str, Messag
     status(state).and_then(|(_, key, _, _)| key)
 }
 
+/// The sample's small key, beside the page's own: the everyday weight, the
+/// page key's firm rim, its press said on hover.
+fn sample_beside<'a>(label: &'static str, message: Message, scale: f32) -> Element<'a, Message> {
+    let h = 30.0 * scale;
+    let sample: iced::widget::Button<'a, Message> = button(text(label).font(theme::SANS).size(theme::TEXT_SM * scale).center())
+        .padding([0.0, theme::SPACE_MD * scale])
+        .height(Length::Fixed(h))
+        .style(move |t: &iced::Theme, st| {
+            let mut style = theme::key_button(false, 0.0, 0.0, h / 2.0)(t, st);
+            style.border = theme::page_key(h / 2.0)(t, st).border;
+            style
+        })
+        .on_press(message);
+    crate::widgets::strip::hint(
+        sample,
+        if label == "Hear a clap" { "Plays one clap through the effects, to hear what is on" } else { "Plays a clap on this computer, as it is and then through the effects that are on, as they are set (quiet, about 3 seconds)" },
+        scale,
+    )
+}
+
 pub fn heard(state: &TuxMix) -> bool {
     // A hazard is no win: no flare, no milestone, no guide tick (critique
     // #110 A P2-2).
@@ -1731,12 +1773,43 @@ pub fn watch_heard(state: &mut TuxMix) {
     state.fx_seen = Some(now);
 }
 
-/// The page's key for the next step, if there is one.
+/// The page's key for the next step, if there is one: its own, else the
+/// sample's (`sample_key`), which then stands in the key's place.
 pub fn status_action(state: &TuxMix) -> Option<Message> {
     if turn_down_offer(state) {
         return Some(Message::FxTurnBackDown);
     }
-    status(state).and_then(|(_, action, _, _)| action).map(|(_, message)| message)
+    status(state).and_then(|(_, action, _, _)| action).or_else(|| sample_key(state)).map(|(_, message)| message)
+}
+
+/// The sample's key, beside whatever the page asks for next: a clap on
+/// this computer, plain and then through the effects as they are set, so
+/// Reverb or Echo can be heard with no mic up and whatever the page still
+/// waits for (issue #69: it showed only once everything was set, and with
+/// an open mic's setup never). Rendered here (`sounds::fx_preview`), so it
+/// needs neither the unit's FX loop nor its driver. Not while locked (it
+/// would sound on air), not with both effects off, not while an open mic's
+/// reverb is in the speakers or behind Mute FX (that press stands alone),
+/// and not where the page's own key is already the clap. Not on air
+/// either (Rec running, an app recording Voice, an open mic shown): Audra's
+/// own sounds are held then (`sounds::play_fx_preview`), and a key that
+/// says "Playing a clap" over silence is #69's confusion again (Opus's
+/// review). Nor beside the headphones' two long keys: it wrapped there and
+/// moved the page's key from under the pointer (critique #92), and the
+/// effect is in the headphones already, or one press from them.
+pub fn sample_key(state: &TuxMix) -> Option<(&'static str, Message)> {
+    if state.ui_locked || crate::app::on_air(state) || !state.fx.any_on() || mic_reverb_hazard(state).is_some() || mute_holds_mic_reverb(state).is_some() {
+        return None;
+    }
+    let own = status(state).and_then(|(_, key, _, _)| key);
+    if own.is_some_and(|(label, _)| matches!(label, "Hear a sample" | "Hear a clap") || label.starts_with("Make it heard in the headphones") || label.starts_with("Edit the headphones")) {
+        return None;
+    }
+    // No pw-play, nothing plays it (Fable's review).
+    if !state.device.is_mock() && matches!(state.fx_state, Some(FxLoopState::ToolsMissing)) {
+        return None;
+    }
+    Some(("Hear a sample", Message::FxPreview))
 }
 
 /// Whether Rec's takes carry `unit` (Audra settings has the same two
@@ -1846,6 +1919,8 @@ pub fn page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         // lit, and turns it back down (the owner, issue #45: "I think we
         // need a way to toggle the change"). A sample's key beside it.
         let turn_down = turn_down_offer(state);
+        // The sample's key beside the page's own (issue #69).
+        let mut beside = None;
         let action = if turn_down {
             let h = 30.0 * scale;
             let toggle = button(text("Turn it back down").font(theme::SANS_SEMI).size(theme::TEXT_SM * scale).center())
@@ -1864,22 +1939,22 @@ pub fn page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             .delay(crate::widgets::hint_delay())
             .into();
             let mut keys = row![toggle].spacing(theme::SPACE_SM * scale).align_y(iced::Alignment::Center);
-            if let Some((label @ ("Hear a sample" | "Hear a clap"), message)) = action {
-                let sample: iced::widget::Button<'_, Message> = button(text(label).font(theme::SANS).size(theme::TEXT_SM * scale).center())
-                    .padding([0.0, theme::SPACE_MD * scale])
-                    .height(Length::Fixed(h))
-                    .style(move |t: &iced::Theme, st| {
-                        let mut style = theme::key_button(false, 0.0, 0.0, h / 2.0)(t, st);
-                        style.border = theme::page_key(h / 2.0)(t, st).border;
-                        style
-                    })
-                    .on_press(message);
-                keys = keys.push(crate::widgets::strip::hint(sample, if label == "Hear a clap" { "Plays one clap through the effects, to hear what is on" } else { "Plays a clap on this computer, as it is and then through Reverb and Echo as they are set (quiet, about 3 seconds)" }, scale));
+            let sample = match action {
+                Some((label @ ("Hear a sample" | "Hear a clap"), message)) => Some((label, message)),
+                _ => sample_key(state),
+            };
+            if let Some((label, message)) = sample {
+                keys = keys.push(sample_beside(label, message, scale));
             }
             block = block.push(keys);
             None
-        } else {
+        } else if action.is_some() {
+            beside = sample_key(state);
             action
+        } else {
+            // No key of the page's own (a driver to install, the tools
+            // missing, AN1/2 down...): the sample stands in its place.
+            sample_key(state)
         };
         if let Some((label, message)) = action {
             // The one thing to do next, as a key like the On keys (the
@@ -1912,7 +1987,8 @@ pub fn page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
                 "Release Mute FX" => "Lets the effects back into the mixes Mute FX is holding",
                 "Switch to Pro Audio" => "Switches the sound card to its Pro Audio profile, which opens the FX channels",
                 "Hear a clap" => "Plays one clap through the effects, to hear what is on",
-                "Hear a sample" => "Plays a clap on this computer, as it is and then through Reverb and Echo as they are set (quiet, about 3 seconds)",
+                "Hear a sample" => "Plays a clap on this computer, as it is and then through the effects that are on, as they are set (quiet, about 3 seconds)",
+                "Make it heard in the headphones" => "Turns up the FX send and your headphones\u{2019} FX return, not the speakers\u{2019}: an open mic\u{2019}s reverb there can howl (Undo takes it back)",
                 "Turn on Reverb" => "Switches Reverb on; this key then becomes the next step, Make it heard",
                 _ => "The next thing to do here",
             };
@@ -1929,7 +2005,18 @@ pub fn page(state: &TuxMix, scale: f32) -> Element<'_, Message> {
             .gap(4.0 * scale)
             .delay(crate::widgets::hint_delay())
             .into();
-            block = block.push(key);
+            block = block.push(match beside {
+                // Onto a second line where the page's key is long ("Make it
+                // heard in the headphones"), rather than past the card's rim.
+                Some((label, message)) => Element::from(
+                    row![key, sample_beside(label, message, scale)]
+                        .spacing(theme::SPACE_SM * scale)
+                        .align_y(iced::Alignment::Center)
+                        .wrap()
+                        .vertical_spacing(theme::SPACE_SM * scale),
+                ),
+                None => key,
+            });
         }
         // Room held for three lines and the key, whatever it says now: the
         // press on Reverb grew this block and moved the Reverb key from
@@ -2462,7 +2549,9 @@ pub(crate) fn panel_knob(
         row![
             container(words).width(Length::Fill),
             knob(Knob {
-                readout: Readout::OnFace,
+                // Under the knob: "\u{2212}12.5" ran past the cap's edge on the
+                // face (UI audit 2026-12-10).
+                readout: Readout::Below,
                 tint: None,
                 value: db,
                 range: (OFF_DB, top),
@@ -2624,6 +2713,65 @@ mod tests {
 
     fn hw_return(state: &TuxMix, pair: usize) -> f32 {
         state.device.settings().fx_return_of(pair)
+    }
+
+    #[test]
+    fn hear_a_sample_stands_beside_any_key_while_an_effect_is_on() {
+        // Issue #69: the sample showed only once everything was set, so with
+        // the owner's setup it never appeared.
+        let mut state = new(true, None, None);
+        let pair = state.sel_out;
+        assert!(sample_key(&state).is_none(), "both off: nothing to hear");
+        let _ = update(&mut state, Message::FxOn(Unit::Reverb, true));
+        assert!(matches!(page_key_for_tests(&state), Some(("Make it heard", _))), "the page keeps its own key");
+        assert!(matches!(sample_key(&state), Some(("Hear a sample", Message::FxPreview))), "and the sample beside it");
+        (state.fx.reverb_on, state.fx.echo_on) = (false, true);
+        assert!(sample_key(&state).is_some(), "Echo alone too");
+        (state.fx.reverb_on, state.fx.echo_on) = (true, false);
+        state.ui_locked = true;
+        assert!(sample_key(&state).is_none(), "locked: it would sound on air");
+        state.ui_locked = false;
+        state.dyn_heard = Some(true);
+        assert!(crate::app::on_air(&state) && sample_key(&state).is_none(), "on air: Audra's sounds are held, so no key that says it plays");
+        state.dyn_heard = None;
+        // A send and the return up, AN1/2 down while its send follows it:
+        // no key of the page's own, so the sample stands in its place, for
+        // the keyboard too. The line names only the effect that's on.
+        let _ = update(&mut state, Message::FxSend(-10.0));
+        set_return(&mut state, pair, db_vol(-12.0));
+        crate::app::settle_glides(&mut state);
+        let (line, key, _, _) = status(&state).unwrap();
+        assert!(key.is_none() && line.starts_with("Reverb hears nothing yet"), "{line}");
+        assert!(matches!(status_action(&state), Some(Message::FxPreview)));
+        state.fx.echo_on = true;
+        assert!(status(&state).unwrap().0.starts_with("Reverb and Echo hear nothing yet"));
+        state.fx.echo_on = false;
+        // All set: the page's own key is the sample; none beside it.
+        let _ = update(&mut state, Message::VolumeChanged(ChannelId::Input(0), pair, 1.0));
+        crate::app::settle_glides(&mut state);
+        assert!(matches!(page_key_for_tests(&state), Some(("Hear a sample", Message::FxPreview))));
+        assert!(sample_key(&state).is_none(), "not twice");
+    }
+
+    #[test]
+    fn no_sample_beside_an_open_mics_reverb_in_the_speakers() {
+        // That press stands alone (issue #69 kept the hazard first).
+        let mut state = new(true, None, None);
+        let main = state.control_room.assign.main;
+        state.sel_out = main;
+        let _ = update(&mut state, Message::Gain(0, 30));
+        let _ = update(&mut state, Message::VolumeChanged(ChannelId::Input(0), main, 1.0));
+        let _ = update(&mut state, Message::FxOn(Unit::Reverb, true));
+        let _ = update(&mut state, Message::FxSend(-10.0));
+        set_return(&mut state, main, db_vol(-12.0));
+        crate::app::settle_glides(&mut state);
+        assert!(mic_reverb_hazard(&state).is_some(), "the open mic's reverb in the speakers");
+        assert!(sample_key(&state).is_none());
+        assert!(matches!(status_action(&state), Some(Message::FxMakeHeard(p)) if p == main));
+        // Behind Mute FX too: the move first.
+        set_mute(&mut state, true);
+        crate::app::settle_glides(&mut state);
+        assert!(mute_holds_mic_reverb(&state).is_some() && sample_key(&state).is_none());
     }
 
     #[test]

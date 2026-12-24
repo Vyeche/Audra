@@ -378,11 +378,14 @@ pub fn set_panel_gain(mic: usize, value: u8) -> Vec<VendorRequest> {
 
 /// The `0x10 wIdx=0x05CF` host settings-state word (FULLY DECODED
 /// 2026-08-22, cap_clk/cap_opt/cap_eqr): bit 0 = clock Internal,
-/// bit 2 = clock Optical, bit 6 = EQ for Record, bit 10 = Optical Out
-/// SPDIF (0 = ADAT). The ~3 s keepalive doubles as this command word.
+/// bit 2 = clock Optical, bit 6 SET = EQ for Record OFF, bit 10 = Optical
+/// Out SPDIF (0 = ADAT). The ~3 s keepalive doubles as this command word.
+/// Bit 6's sense: Windows session 3 (2026-11-08) took the Settings dialog
+/// as found, EQ for Record ticked, and unticking it wrote 0x0041; the
+/// older cap_eqr table had it the other way round (`PROTOCOL.md`).
 pub fn settings_word(clock_optical: bool, eq_record: bool, spdif_out: bool) -> u16 {
     let mut w = if clock_optical { 0x0004 } else { 0x0001 };
-    if eq_record {
+    if !eq_record {
         w |= 0x0040;
     }
     if spdif_out {
@@ -1071,13 +1074,13 @@ mod tests {
 
     #[test]
     fn settings_word_matches_captured_keepalives() {
-        // cap_clk/cap_opt/cap_eqr: default 0x0001, optical 0x0004,
-        // SPDIF 0x0401, EQ-record 0x0041 — additive bits over the
-        // clock word.
-        assert_eq!(settings_word(false, false, false), 0x0001);
-        assert_eq!(settings_word(true, false, false), 0x0004);
-        assert_eq!(settings_word(false, false, true), 0x0401);
-        assert_eq!(settings_word(false, true, false), 0x0041);
+        // cap_clk/cap_opt, session 3: default 0x0001 (EQ for Record on),
+        // optical 0x0004, SPDIF 0x0401, EQ for Record off 0x0041 —
+        // additive bits over the clock word.
+        assert_eq!(settings_word(false, true, false), 0x0001);
+        assert_eq!(settings_word(true, true, false), 0x0004);
+        assert_eq!(settings_word(false, true, true), 0x0401);
+        assert_eq!(settings_word(false, false, false), 0x0041);
         assert_eq!(
             settings_keepalive(0x0004),
             VendorRequest::new(0x10, 0x0004, 0x05CF)

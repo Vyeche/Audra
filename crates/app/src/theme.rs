@@ -1130,6 +1130,11 @@ fn over(c: Color, ground: Color) -> Color {
     }
 }
 
+/// `a` moved toward `b` by `t` (0 to 1), for callers outside the theme.
+pub fn mix_colors(a: Color, b: Color, t: f32) -> Color {
+    mix(a, b, t)
+}
+
 fn mix(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);
     Color {

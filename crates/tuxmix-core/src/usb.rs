@@ -316,8 +316,10 @@ impl BabyfaceProUsb {
             pitch_percent: 0.0,
             ms_proc: false,
             an12: false,
-            eq_for_record: false,
+            // On, as RME ships it (the settings word's bit 6 clear).
+            eq_for_record: true,
             optical_out_spdif: false,
+            meters_post_fx: false,
             dim: false,
             fx_send_db: None,
             source_fx_send: Default::default(),

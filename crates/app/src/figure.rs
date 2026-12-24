@@ -137,40 +137,81 @@ pub fn add(from: &Path) -> Result<String, String> {
     add_to(from, &dir().ok_or("there's no settings folder to keep figures in")?)
 }
 
-/// Bolt the robot, the example figure (`docs/figures/example`), built in
-/// so anyone can try a figure with one press.
-const EXAMPLE: &[(&str, &[u8])] = &[
-    ("figure.json", include_bytes!("../../../docs/figures/example/figure.json")),
-    ("sit-1.png", include_bytes!("../../../docs/figures/example/sit-1.png")),
-    ("sit-2.png", include_bytes!("../../../docs/figures/example/sit-2.png")),
-    ("walk-1.png", include_bytes!("../../../docs/figures/example/walk-1.png")),
-    ("walk-2.png", include_bytes!("../../../docs/figures/example/walk-2.png")),
-    ("walk-3.png", include_bytes!("../../../docs/figures/example/walk-3.png")),
-    ("walk-4.png", include_bytes!("../../../docs/figures/example/walk-4.png")),
-    ("jump.png", include_bytes!("../../../docs/figures/example/jump.png")),
-    ("happy.png", include_bytes!("../../../docs/figures/example/happy.png")),
-    ("sleep.png", include_bytes!("../../../docs/figures/example/sleep.png")),
-    ("point.png", include_bytes!("../../../docs/figures/example/point.png")),
-    ("talk-1.png", include_bytes!("../../../docs/figures/example/talk-1.png")),
-    ("talk-2.png", include_bytes!("../../../docs/figures/example/talk-2.png")),
-];
-
-/// Puts Bolt in the figures folder (once: an existing copy is used) and
-/// says its folder's name.
-pub fn add_example() -> Result<String, String> {
-    add_example_to(&dir().ok_or("there's no settings folder to keep figures in")?)
+/// One built-in figure's files, from its folder under docs/figures.
+macro_rules! built_in {
+    ($dir:literal) => {
+        &[
+            ("figure.json", include_bytes!(concat!("../../../docs/figures/", $dir, "/figure.json"))),
+            ("sit-1.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/sit-1.png"))),
+            ("sit-2.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/sit-2.png"))),
+            ("walk-1.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/walk-1.png"))),
+            ("walk-2.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/walk-2.png"))),
+            ("walk-3.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/walk-3.png"))),
+            ("walk-4.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/walk-4.png"))),
+            ("jump.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/jump.png"))),
+            ("happy.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/happy.png"))),
+            ("sleep.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/sleep.png"))),
+            ("point.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/point.png"))),
+            ("talk-1.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/talk-1.png"))),
+            ("talk-2.png", include_bytes!(concat!("../../../docs/figures/", $dir, "/talk-2.png"))),
+        ]
+    };
 }
 
-fn add_example_to(root: &Path) -> Result<String, String> {
-    let json = std::str::from_utf8(EXAMPLE[0].1).map_err(|_| "the example is damaged")?;
+/// The figures built in, so anyone can try one with one press: Bolt the
+/// robot (`docs/figures/example`, the one people copy) and Biscuit the
+/// puppy (`docs/figures/dog`; the owner, 2026-12-09: "another helper like
+/// a dog instead of a cat").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Example {
+    Bolt,
+    Biscuit,
+}
+
+impl Example {
+    pub const ALL: [Example; 2] = [Example::Bolt, Example::Biscuit];
+
+    fn files(self) -> &'static [(&'static str, &'static [u8])] {
+        match self {
+            Example::Bolt => built_in!("example"),
+            Example::Biscuit => built_in!("dog"),
+        }
+    }
+
+    /// Its folder's name in the figures folder (`-2`, `-3`… if taken).
+    pub fn folder(self) -> &'static str {
+        match self {
+            Example::Bolt => "bolt",
+            Example::Biscuit => "biscuit",
+        }
+    }
+
+    /// What a menu calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Example::Bolt => "Bolt the robot",
+            Example::Biscuit => "Biscuit the puppy",
+        }
+    }
+}
+
+/// Puts a built-in figure in the figures folder (once: an existing copy is
+/// used) and says its folder's name.
+pub fn add_example(which: Example) -> Result<String, String> {
+    add_example_to(&dir().ok_or("there's no settings folder to keep figures in")?, which)
+}
+
+fn add_example_to(root: &Path, which: Example) -> Result<String, String> {
+    let files = which.files();
+    let json = std::str::from_utf8(files[0].1).map_err(|_| "the example is damaged")?;
     if let Some(id) = same_figure(root, json) {
         return Ok(id);
     }
-    let id = free_name(root, "bolt")?;
+    let id = free_name(root, which.folder())?;
     let to = root.join(&id);
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(&to)?;
-        for (name, bytes) in EXAMPLE {
+        for (name, bytes) in files {
             std::fs::write(to.join(name), bytes)?;
         }
         Ok(())
@@ -460,14 +501,18 @@ pub mod tests {
         assert!(!root.join("broken").exists());
     }
 
-    /// "Try Bolt": the built-in example is written once and loads.
+    /// "Try Bolt": the built-in example is written once and loads; and so
+    /// does Biscuit the puppy, beside it.
     #[test]
     fn the_built_in_example_is_added_once() {
         let root = folder("example-root");
-        assert_eq!(add_example_to(&root).as_deref(), Ok("bolt"));
+        assert_eq!(add_example_to(&root, Example::Bolt).as_deref(), Ok("bolt"));
         assert_eq!(load(&root.join("bolt")).map(|f| f.name).as_deref(), Ok("Bolt"));
-        assert_eq!(add_example_to(&root).as_deref(), Ok("bolt"), "again: the same one");
+        assert_eq!(add_example_to(&root, Example::Bolt).as_deref(), Ok("bolt"), "again: the same one");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(add_example_to(&root, Example::Biscuit).as_deref(), Ok("biscuit"));
+        assert_eq!(load(&root.join("biscuit")).map(|f| f.name).as_deref(), Ok("Biscuit"));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
     }
 
     #[test]

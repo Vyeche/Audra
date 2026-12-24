@@ -28,6 +28,28 @@
 //!   its key would.
 //! - `fx` `{"unit": "reverb" | "echo", "on": true | false}`: switches an
 //!   effect, as its key on the Reverb & Echo page would.
+//! - `strip` `{"strip": "PB1" | "IN3", "action": ...}`: one channel's
+//!   split, fader and pan, as its controls would, into output pair `out`
+//!   (0, Main 1/2, unless given): `split` / `join` its pair, `fader`
+//!   `{"db": -20}` (never above 0 dB from here), `pan` `{"pan": -100..100}`,
+//!   `pan_reset` (a double-click on the knob). For checks at the unit
+//!   (#59: the owner, 2026-12-10, "drive the whole thing").
+//! - `input` `{"strip": "IN1", "action": ...}`: a mic or instrument input's
+//!   EQ and AutoSet, as their controls would: `read` (gain, EQ, AutoSet,
+//!   Record with EQ), `eq` `{"on": bool}`, `band` `{"band": 1..3, "db":
+//!   -20..0, "hz": 20..20000}` (cuts only from here: a boost could be loud
+//!   in the speakers), `low_cut` `{"hz": 0 | 20..500}` (0 switches it off),
+//!   `autoset` `{"on": bool}` (it only ever turns gain down). Switching
+//!   the EQ on, or moving a band, is refused while that input or its pair
+//!   holds a boost, unless `"allow_boost": true` (both reviewers: the
+//!   owner's own presets hold boosts). `ok` is read back from the unit.
+//! - `record_eq` `{"on": bool}`: the Babyface's "Record with EQ" (what the
+//!   computer records and streams); on is refused the same way.
+//! - `rec` `{"action": "start" | "stop" | "read"}`: Rec in the top bar;
+//!   the reply gives the take's state (starting, recording, saved with its
+//!   file and length, or failed and why). No start while locked. For the driver checks at the unit
+//!   (#68, #77: the owner, 2026-12-20, "add a mcp layer so you can test
+//!   it out").
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -271,6 +293,72 @@ pub fn handle(state: &mut TuxMix, req: Request) -> Task<Message> {
                 }
             }
         }
+        "input" => {
+            let (task, reply) = input(state, &req.cmd);
+            req.reply.send(reply);
+            task
+        }
+        "record_eq" => {
+            let Some(on) = req.cmd.get("on").and_then(Value::as_bool) else {
+                req.reply.send(json!({"ok": false, "error": "on: true or false"}));
+                return Task::none();
+            };
+            if state.ui_locked {
+                req.reply.send(json!({"ok": false, "error": "Audra is locked: unlock it first"}));
+                return Task::none();
+            }
+            let allow = req.cmd.get("allow_boost").and_then(Value::as_bool) == Some(true);
+            if on && !allow {
+                if let Some(b) = (0..state.device.inputs().len()).find_map(|i| boost_on(state, i)) {
+                    req.reply.send(json!({"ok": false, "error": format!("{b}: Record with EQ would put it in what the computer records; pass allow_boost")}));
+                    return Task::none();
+                }
+            }
+            let task = crate::app::update(state, Message::EqForRecordChanged(on));
+            let now = state.device.settings().eq_for_record;
+            req.reply.send(json!({"ok": now == on, "record_eq": now, "notice": notice(state)}));
+            task
+        }
+        "rec" => {
+            let action = req.cmd.get("action").and_then(Value::as_str).unwrap_or("");
+            let reply = match action {
+                "read" => take_report(state),
+                // Never a take begun from a script while on air.
+                "start" if state.ui_locked => json!({"ok": false, "error": "Audra is locked: unlock it first"}),
+                "start" if state.recorder.is_some() => json!({"ok": false, "error": "already recording", "take": take_report(state)}),
+                "start" => {
+                    let task = crate::app::update(state, Message::RecordToggle);
+                    let r = take_report(state);
+                    let ok = state.recorder.is_some();
+                    req.reply.send(json!({"ok": ok, "take": r, "notice": notice(state)}));
+                    return task;
+                }
+                "stop" => match state.recorder.take() {
+                    None => json!({"ok": false, "error": "not recording"}),
+                    // Stopped here, so the reply names this take, not the
+                    // newest file (both reviewers).
+                    Some(mut rec) => {
+                        rec.stop();
+                        let done = rec.state();
+                        crate::app::say_take(state, done.clone());
+                        let (ok, take) = match done {
+                            crate::recorder::RecState::Saved { path, seconds, why, .. } => (true, json!({"state": "saved", "path": path, "seconds": seconds, "why": why})),
+                            crate::recorder::RecState::Failed(e) => (false, json!({"state": "failed", "why": e})),
+                            other => (false, json!({"state": format!("{other:?}")})),
+                        };
+                        json!({"ok": ok, "take": take, "notice": notice(state)})
+                    }
+                },
+                _ => json!({"ok": false, "error": "action: start, stop or read"}),
+            };
+            req.reply.send(reply);
+            Task::none()
+        }
+        "strip" => {
+            let (task, reply) = strip(state, &req.cmd);
+            req.reply.send(reply);
+            task
+        }
         // "Hear a clap" (the Reverb & Echo page's key): one clap through
         // the effects, for checking the FX path end to end.
         "clap" => {
@@ -387,10 +475,213 @@ pub fn handle(state: &mut TuxMix, req: Request) -> Task<Message> {
             })
         }
         _ => {
-            req.reply.send(json!({"ok": false, "error": "cmd: keys, press, view, state or screenshot"}));
+            req.reply.send(json!({"ok": false, "error": "cmd: keys, press, view, state, screenshot, strip, input, record_eq, rec, fx, clap, snapshot, fold, cat, cat_state"}));
             Task::none()
         }
     }
+}
+
+/// The notice showing, if any.
+fn notice(state: &TuxMix) -> Option<String> {
+    state.notice.as_ref().map(|(n, _)| n.clone())
+}
+
+/// The take Rec is on: starting, recording (with its file), or none.
+fn take_report(state: &TuxMix) -> Value {
+    match state.recorder.as_ref() {
+        None => json!({"ok": true, "state": "idle"}),
+        Some(r) => match r.state() {
+            crate::recorder::RecState::Starting => json!({"ok": true, "state": "starting", "path": r.path}),
+            crate::recorder::RecState::Recording => json!({"ok": true, "state": "recording", "path": r.path}),
+            crate::recorder::RecState::Failed(e) => json!({"ok": false, "state": "failed", "why": e}),
+            crate::recorder::RecState::Saved { path, seconds, why, .. } => json!({"ok": true, "state": "saved", "path": path, "seconds": seconds, "why": why}),
+        },
+    }
+}
+
+/// A band above 0 dB on input `i`, named ("AN1 band 2: +2.0 dB"), else
+/// `None`.
+fn boost_on(state: &TuxMix, i: usize) -> Option<String> {
+    let eq = state.device.inputs().get(i)?.eq.as_ref()?;
+    eq.bands.iter().enumerate().find(|(_, b)| b.gain_db > 0.0).map(|(n, b)| format!("{} band {}: {:+.1} dB", state.device.inputs()[i].name, n + 1, b.gain_db))
+}
+
+/// What `input` reads back about input `i`.
+fn input_report(state: &TuxMix, i: usize) -> Value {
+    let ch = state.device.inputs().get(i);
+    let eq = ch.and_then(|c| c.eq.as_ref()).map(|eq| {
+        json!({
+            "on": eq.enabled,
+            "bands": eq.bands.iter().map(|b| json!({"hz": b.freq_hz, "db": b.gain_db, "q": b.q, "type": format!("{:?}", b.band_type)})).collect::<Vec<_>>(),
+            "low_cut_hz": eq.low_cut_freq_hz,
+        })
+    });
+    json!({
+        "gain": ch.and_then(|c| c.gain),
+        "eq": eq,
+        "autoset": state.autoset.contains(&i),
+        "record_eq": state.device.settings().eq_for_record,
+    })
+}
+
+/// `input`: a mic or instrument input's EQ and AutoSet ("IN1" is AN1).
+fn input(state: &mut TuxMix, cmd: &Value) -> (Task<Message>, Value) {
+    let name = cmd.get("strip").and_then(Value::as_str).unwrap_or("").trim().to_uppercase();
+    let Some(i) = name.strip_prefix("IN").and_then(|n| n.parse::<usize>().ok()).filter(|n| *n >= 1).map(|n| n - 1) else {
+        return (Task::none(), json!({"ok": false, "error": "strip: IN1, IN2 (1-based)"}));
+    };
+    let Some(ch) = state.device.inputs().get(i) else {
+        return (Task::none(), json!({"ok": false, "error": format!("no strip {name} on this unit")}));
+    };
+    let has_eq = ch.eq.is_some();
+    let has_gain = ch.gain.is_some();
+    let action = cmd.get("action").and_then(Value::as_str).unwrap_or("");
+    if action == "read" {
+        return (Task::none(), json!({"ok": true, "strip": name, "input": input_report(state, i)}));
+    }
+    if state.ui_locked {
+        return (Task::none(), json!({"ok": false, "error": "Audra is locked: unlock it first"}));
+    }
+    if !has_eq && matches!(action, "eq" | "band" | "low_cut") {
+        return (Task::none(), json!({"ok": false, "error": format!("{name} has no EQ")}));
+    }
+    // A boost already in this input's bands, or its pair's (a linked pair
+    // copies its EQ across), that a switch or a move would make heard.
+    let allow = cmd.get("allow_boost").and_then(Value::as_bool) == Some(true);
+    let boost = if allow { None } else { boost_on(state, i).or_else(|| boost_on(state, i ^ 1)) };
+    let refuse = |why: String| (Task::none(), json!({"ok": false, "error": why}));
+    let on = cmd.get("on").and_then(Value::as_bool);
+    let hz = cmd.get("hz").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0).map(|h| h.round() as u64);
+    // (the messages, and what the read-back must show for `ok`)
+    let (messages, check): (Vec<Message>, Box<dyn Fn(&TuxMix) -> bool>) = match action {
+        "eq" => match on {
+            Some(true) if boost.is_some() => return refuse(format!("{}: switching the EQ on would make it heard; pass allow_boost", boost.unwrap_or_default())),
+            Some(on) => (vec![Message::EqEnabled(i, on)], Box::new(move |s: &TuxMix| s.device.inputs()[i].eq.as_ref().is_some_and(|e| e.enabled == on))),
+            None => return refuse("eq: on, true or false".into()),
+        },
+        "band" => {
+            let Some(b) = cmd.get("band").and_then(Value::as_u64).filter(|b| (1..=3).contains(b)).map(|b| b as usize - 1) else {
+                return refuse("band: 1 to 3".into());
+            };
+            let db = match cmd.get("db") {
+                None => None,
+                Some(v) => match v.as_f64().filter(|d| d.is_finite()) {
+                    Some(d) if d > 0.0 => return refuse("db: cuts only from here (-20 to 0)".into()),
+                    Some(d) => Some((d as f32).max(-20.0)),
+                    None => return refuse("db: a number, -20 to 0".into()),
+                },
+            };
+            if cmd.get("hz").is_some() && hz.is_none() {
+                return refuse("hz: 20 to 20000".into());
+            }
+            let held = state.device.inputs()[i].eq.as_ref().map_or(0.0, |e| e.bands[b].gain_db);
+            // Moving a band that boosts moves its boost: its gain goes
+            // down first, and a move alone is refused (both reviewers).
+            if hz.is_some() && db.is_none() && held > 0.0 && !allow {
+                return refuse(format!("band {} boosts {held:+.1} dB: moving it would move the boost; give db too, or pass allow_boost", b + 1));
+            }
+            let mut m = Vec::new();
+            if let Some(d) = db {
+                m.push(Message::EqBandGain(i, b, d));
+            }
+            if let Some(h) = hz {
+                m.push(Message::EqBandFreq(i, b, h.clamp(20, 20_000) as u16));
+            }
+            if m.is_empty() {
+                return refuse("band: db and/or hz".into());
+            }
+            let want_hz = hz.map(|h| h.clamp(20, 20_000) as u16);
+            (m, Box::new(move |s: &TuxMix| {
+                s.device.inputs()[i].eq.as_ref().is_some_and(|e| db.is_none_or(|d| (e.bands[b].gain_db - d).abs() < 0.11) && want_hz.is_none_or(|h| e.bands[b].freq_hz == h))
+            }))
+        }
+        "low_cut" => match hz {
+            // A frequency switches it on (the driver's 0 is off).
+            Some(0) => (vec![Message::EqLowCutEnabled(i, false)], Box::new(move |s: &TuxMix| s.device.inputs()[i].eq.as_ref().is_some_and(|e| e.low_cut_freq_hz == 0))),
+            Some(h) => {
+                let h = h.clamp(20, 500) as u16;
+                (vec![Message::EqLowCutFreq(i, h)], Box::new(move |s: &TuxMix| s.device.inputs()[i].eq.as_ref().is_some_and(|e| e.low_cut_freq_hz == h)))
+            }
+            None => return refuse("low_cut: hz (0 is off)".into()),
+        },
+        "autoset" if !has_gain => return refuse(format!("{name} has no gain to set")),
+        "autoset" => match on {
+            Some(on) => (vec![Message::SetAutoSet(i, on)], Box::new(move |s: &TuxMix| s.autoset.contains(&i) == on)),
+            None => return refuse("autoset: on, true or false".into()),
+        },
+        _ => return refuse("action: read, eq, band, low_cut, autoset".into()),
+    };
+    let before = notice(state);
+    let tasks: Vec<Task<Message>> = messages.into_iter().map(|m| crate::app::update(state, m)).collect();
+    // Read back: a connection without RME's protocol drops these quietly,
+    // and a driver's refusal only shows as a notice (both reviewers).
+    let ok = check(state);
+    let said = notice(state).filter(|n| Some(n) != before.as_ref());
+    (Task::batch(tasks), json!({"ok": ok, "strip": name, "action": action, "input": input_report(state, i), "notice": said}))
+}
+
+/// `strip`: a channel by its name ("PB1", "IN3"; 1-based), and one of
+/// split, join, fader, pan, pan_reset, as its controls would send it.
+fn strip(state: &mut TuxMix, cmd: &Value) -> (Task<Message>, Value) {
+    use tuxmix_core::ChannelId;
+    let name = cmd.get("strip").and_then(Value::as_str).unwrap_or("").trim().to_uppercase();
+    let (kind, n) = name.split_at(name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len()));
+    let Some(n) = n.parse::<usize>().ok().filter(|n| *n >= 1) else {
+        return (Task::none(), json!({"ok": false, "error": "strip: PB1, IN3 (1-based)"}));
+    };
+    let cid = match kind.trim() {
+        "PB" => ChannelId::Playback(n - 1),
+        "IN" => ChannelId::Input(n - 1),
+        _ => return (Task::none(), json!({"ok": false, "error": "strip: PB or IN and a number"})),
+    };
+    // Only channels and output pairs the unit has (both reviewers: a huge
+    // input number grew the saved link list until Audra ran out of memory).
+    let d = &state.device;
+    let sends = match cid {
+        ChannelId::Playback(i) => d.playbacks().get(i).map(|c| c.volumes.len()),
+        ChannelId::Input(i) => d.inputs().get(i).map(|c| c.volumes.len()),
+        ChannelId::Output(_) => None,
+    };
+    let Some(sends) = sends else {
+        return (Task::none(), json!({"ok": false, "error": format!("no strip {name} on this unit")}));
+    };
+    let out = match cmd.get("out") {
+        None => 0,
+        Some(v) => match v.as_u64().map(|o| o as usize).filter(|o| *o < sends) {
+            Some(o) => o,
+            None => return (Task::none(), json!({"ok": false, "error": format!("out: 0 to {}", sends.saturating_sub(1))})),
+        },
+    };
+    if state.ui_locked {
+        return (Task::none(), json!({"ok": false, "error": "Audra is locked: unlock it first"}));
+    }
+    let action = cmd.get("action").and_then(Value::as_str).unwrap_or("");
+    let message = match action {
+        "split" => Message::StereoLinkChanged(cid, false),
+        "join" => Message::StereoLinkChanged(cid, true),
+        // Never louder than 0 dB from a script, and as a click on the
+        // fader's lane: a rise of more than 6 dB glides, with its undo step
+        // (both reviewers: a bare level change landed in one write).
+        "fader" => match cmd.get("db").and_then(Value::as_f64) {
+            Some(db) => {
+                let v = 10f32.powf((db as f32).min(0.0) / 20.0);
+                let pressed = crate::app::update(state, Message::FaderPressed(cid, out, v, None));
+                let released = crate::app::update(state, Message::RangeCleared(cid));
+                let said = state.notice.as_ref().map(|(n, _)| n.clone());
+                return (Task::batch([pressed, released]), json!({"ok": true, "strip": name, "action": action, "out": out, "notice": said}));
+            }
+            None => return (Task::none(), json!({"ok": false, "error": "fader: db"})),
+        },
+        "pan" => match cmd.get("pan").and_then(Value::as_i64) {
+            Some(p) => Message::PanChanged(cid, out, p.clamp(-100, 100) as i8),
+            None => return (Task::none(), json!({"ok": false, "error": "pan: -100..100"})),
+        },
+        "pan_reset" => Message::PanReset(cid, out),
+        _ => return (Task::none(), json!({"ok": false, "error": "action: split, join, fader, pan, pan_reset"})),
+    };
+    let task = crate::app::update(state, message);
+    let said = state.notice.as_ref().map(|(n, _)| n.clone());
+    (task, json!({"ok": true, "strip": name, "action": action, "out": out, "notice": said}))
 }
 
 #[cfg(test)]
@@ -401,6 +692,81 @@ mod tests {
         let (tx, mut rx) = oneshot::channel();
         let _ = handle(state, Request { cmd, reply: Reply(Arc::new(Mutex::new(Some(tx)))) });
         serde_json::from_str(&rx.try_recv().expect("an answer")).unwrap()
+    }
+
+    #[test]
+    fn the_settings_switch_turns_the_link_on_and_keeps_it() {
+        // The owner, 2026-12-10: a switch in the gear, no command line.
+        let mut state = crate::app::new(true, None, None);
+        assert!(!state.control_link);
+        let _ = crate::app::update(&mut state, Message::SetControlLink(true));
+        assert!(state.control_link && state.prefs_dirty);
+        assert_eq!(crate::app::prefs_of(&state).control_link, Some(true));
+        let _ = crate::app::update(&mut state, Message::SetControlLink(false));
+        assert_eq!(crate::app::prefs_of(&state).control_link, None);
+    }
+
+    #[test]
+    fn the_socket_sets_an_inputs_eq_cuts_only_and_records() {
+        let mut state = crate::app::new(true, None, None);
+        let read = ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "read"}));
+        assert_eq!(read["ok"], true, "{read}");
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "eq", "on": true}))["input"]["eq"]["on"], true);
+        // A boost is refused; a cut goes through, read back.
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "band", "band": 2, "db": 12.0}))["ok"], false);
+        let r = ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "band", "band": 2, "db": -18.0, "hz": 1000.0}));
+        assert_eq!((r["ok"].clone(), r["input"]["eq"]["bands"][1]["db"].clone(), r["input"]["eq"]["bands"][1]["hz"].clone()), (json!(true), json!(-18.0), json!(1000)), "{r}");
+        // With a boost in its bands (a preset's), switching the EQ on and
+        // moving that band are refused unless allowed; so is Record with EQ.
+        let _ = crate::app::update(&mut state, Message::EqBandGain(0, 2, 3.0));
+        let _ = crate::app::update(&mut state, Message::EqEnabled(0, false));
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "eq", "on": true}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "band", "band": 3, "hz": 4000}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "record_eq", "on": true}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "eq", "on": true, "allow_boost": true}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "band", "band": 3, "db": 0.0}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "eq", "on": "yes"}))["ok"], false, "only true or false");
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "low_cut", "hz": 100}))["input"]["eq"]["low_cut_hz"], 100);
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "low_cut", "hz": 0}))["input"]["eq"]["low_cut_hz"], 0);
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "autoset", "on": true}))["input"]["autoset"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "record_eq", "on": false}))["record_eq"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "record_eq", "on": true}))["record_eq"], true);
+        // Refused: no such input, a band out of range, and anything while
+        // locked but a read.
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN99", "action": "read"}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "band", "band": 4, "db": -3.0}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "rec", "action": "fly"}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "rec", "action": "read"}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "rec", "action": "stop"}))["ok"], false, "not recording");
+        // A socket request is no undo step of its own.
+        let (tx, _rx) = oneshot::channel();
+        let req = Request { cmd: json!({"cmd": "rec", "action": "read"}), reply: Reply(Arc::new(Mutex::new(Some(tx)))) };
+        assert!(!crate::app::is_undoable(&Message::Control(req)));
+        state.ui_locked = true;
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "eq", "on": false}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "record_eq", "on": false}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "input", "strip": "IN1", "action": "read"}))["ok"], true);
+    }
+
+    #[test]
+    fn the_socket_splits_pans_and_sets_a_strip_never_above_0_db() {
+        let mut state = crate::app::new(true, None, None);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "split"}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "pb1", "action": "fader", "db": 6.0}))["ok"], true);
+        let v = state.device.volume(tuxmix_core::ChannelId::Playback(0), 0).unwrap_or(9.0);
+        assert!(v <= 1.0 + 1e-4, "capped at 0 dB: {v}");
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan", "pan": 0}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan_reset"}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "join"}))["ok"], true);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "XY1", "action": "split"}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB0", "action": "split"}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "fly"}))["ok"], false);
+        // Only what the unit has (both reviewers), and nothing while locked.
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "IN100000000000", "action": "split"}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan", "pan": 0, "out": 99}))["ok"], false);
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan", "pan": 0, "out": -1}))["ok"], false);
+        state.ui_locked = true;
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "fader", "db": -20.0}))["ok"], false);
     }
 
     #[test]

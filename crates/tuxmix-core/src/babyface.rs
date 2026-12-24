@@ -527,6 +527,10 @@ pub struct BabyfacePro {
     app_handles_dim: bool,
     /// An unreported DIM toggle, for `RmeDevice::take_dim_button_toggle`.
     dim_toggle_pending: bool,
+    /// Last "DIM Button Hold Count" read (`None` with an older driver).
+    dim_hold_count: Option<i64>,
+    /// An unreported DIM hold, for `RmeDevice::take_dim_button_hold`.
+    dim_hold_pending: bool,
     /// Front-panel state from the driver's "Front Panel *" controls:
     /// (MIX engaged, IN selection, OUT selection), see
     /// [`BabyfacePro::panel_selection`].
@@ -1478,6 +1482,21 @@ impl BabyfacePro {
                 }
                 continue;
             }
+            if name == "Post FX Meters" {
+                if let Ok(v) = selem.get_playback_switch(mono) {
+                    self.settings.meters_post_fx = v != 0;
+                }
+                continue;
+            }
+            if name == "EQ for Record" {
+                // The driver's "EQ for Record Switch" (on = the inputs
+                // reach the computer after their EQ and low cut), on by
+                // default as RME ships it.
+                if let Ok(v) = selem.get_playback_switch(mono) {
+                    self.settings.eq_for_record = v != 0;
+                }
+                continue;
+            }
             if name == "IEC958 Emphasis" {
                 if let Ok(v) = selem.get_playback_switch(mono) {
                     self.settings.spdif_emphasis = v != 0;
@@ -2002,6 +2021,22 @@ impl BabyfacePro {
             }
         }
         self.dim_press_count = count;
+
+        // Held (Recall): any new hold counts once; the driver never also
+        // counts it as a press.
+        let holds = self
+            .mixer
+            .find_selem("DIM Button Hold Count", 0)
+            .and_then(|s| s.get_playback_volume(mono).ok());
+        if let (Some(prev), Some(now)) = (self.dim_hold_count, holds) {
+            // Counted forward only (wraps at 2^31), so a count going back
+            // (a reset) is no Recall.
+            let delta = (now - prev).rem_euclid(1 << 31);
+            if delta > 0 && delta < 1 << 30 {
+                self.dim_hold_pending = true;
+            }
+        }
+        self.dim_hold_count = holds;
     }
 
     /// The front-panel state the driver reports, for the UI to follow:
@@ -2216,8 +2251,9 @@ impl RmeDevice for BabyfacePro {
                 pitch_percent: 0.0,
                 ms_proc: false,
                 an12: false,
-                eq_for_record: false,
+                eq_for_record: true,
                 optical_out_spdif: false,
+                meters_post_fx: false,
                 dim: false,
                 fx_send_db: None,
                 source_fx_send: Default::default(),
@@ -2242,6 +2278,8 @@ impl RmeDevice for BabyfacePro {
             dim_press_count: None,
             app_handles_dim: false,
             dim_toggle_pending: false,
+            dim_hold_count: None,
+            dim_hold_pending: false,
             panel: None,
             resync_at: None,
             resync_poll_at: Some(std::time::Instant::now() + FIRST_RESYNC),
@@ -3055,6 +3093,30 @@ impl RmeDevice for BabyfacePro {
         Ok(())
     }
 
+    fn set_meters_post_fx(&mut self, on: bool) -> Result<(), Error> {
+        self.require_proprietary("Meters after EQ")?;
+        let selem = self.mixer.find_selem("Post FX Meters", 0).ok_or_else(|| {
+            Error::InvalidChannel(
+                "Meters after EQ need a newer snd-usb-babyface-pro driver".into(),
+            )
+        })?;
+        selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+        self.settings.meters_post_fx = on;
+        Ok(())
+    }
+
+    fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
+        self.require_proprietary("Record with EQ")?;
+        let selem = self.mixer.find_selem("EQ for Record", 0).ok_or_else(|| {
+            Error::InvalidChannel(
+                "Record with EQ needs a newer snd-usb-babyface-pro driver".into(),
+            )
+        })?;
+        selem.set_playback_switch(SelemChannelId::mono(), on as i32)?;
+        self.settings.eq_for_record = on;
+        Ok(())
+    }
+
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
         self.require_proprietary("AN 1>2")?;
         if let Some(selem) = self.mixer.find_selem("AN 1>2", 0) {
@@ -3608,6 +3670,10 @@ impl RmeDevice for BabyfacePro {
 
     fn take_dim_button_toggle(&mut self) -> bool {
         std::mem::take(&mut self.dim_toggle_pending)
+    }
+
+    fn take_dim_button_hold(&mut self) -> bool {
+        std::mem::take(&mut self.dim_hold_pending)
     }
 
     fn hold_card(&mut self, on: bool) {

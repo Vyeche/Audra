@@ -133,6 +133,76 @@ pub enum CatPick {
     Kind(CatKind),
     /// The cat switched off (back from the View page or Audra settings).
     Hide,
+    /// A page of the menu: its first, the helpers, or the tricks.
+    Page(MenuPage),
+    /// One of its animations, played now (the Tricks page: the owner,
+    /// 2026-12-09, "so I can test all animations").
+    Show(Show),
+}
+
+/// The pages of its menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MenuPage {
+    #[default]
+    Main,
+    /// Which helper: the cat or a figure (the owner, 2026-12-09: "another
+    /// helper like a dog instead of a cat").
+    Helpers,
+    Tricks,
+}
+
+/// What the Tricks page plays: each act and each moment it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    Stretch,
+    Groom,
+    LookAround,
+    Loaf,
+    Pounce,
+    Pet,
+    Flinch,
+    Cheer,
+    Angry,
+    Nod,
+    Rub,
+    Aww,
+    Tilt,
+}
+
+impl Show {
+    pub const ALL: [Show; 13] = [
+        Show::Stretch,
+        Show::Groom,
+        Show::LookAround,
+        Show::Loaf,
+        Show::Pounce,
+        Show::Pet,
+        Show::Flinch,
+        Show::Cheer,
+        Show::Angry,
+        Show::Nod,
+        Show::Rub,
+        Show::Aww,
+        Show::Tilt,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Show::Stretch => "Stretch",
+            Show::Groom => "Wash",
+            Show::LookAround => "Look around",
+            Show::Loaf => "Lie down",
+            Show::Pounce => "Pounce",
+            Show::Pet => "Purr",
+            Show::Flinch => "Flinch",
+            Show::Cheer => "Cheer",
+            Show::Angry => "Get cross",
+            Show::Nod => "Nod",
+            Show::Rub => "Rub",
+            Show::Aww => "Aww",
+            Show::Tilt => "Tilt head",
+        }
+    }
 }
 
 /// More open floor (the owner, 2026-11-30: "Switching screens makes the cat
@@ -401,6 +471,8 @@ pub struct CatState {
     nod: Option<Instant>,
     /// Its menu, open beside this box (the cat where it was right-clicked).
     menu: Option<Rectangle>,
+    /// The menu's page showing.
+    page: MenuPage,
     /// When it was last petted (a click): a happy squint, a purr and a
     /// heart floating up.
     petted: Option<Instant>,
@@ -598,7 +670,7 @@ enum TipSpot {
 
 impl Default for CatState {
     fn default() -> Self {
-        CatState { perch: None, x: 0.5, walk: None, leaving_for: None, gone: None, popped: None, next_walk: None, held: None, dropped: None, poked: None, pokes: 0, bubble: None, head_since: None, flinch: None, back: None, was_connected: false, seen_connected: false, said: Vec::new(), glance: None, nod: None, menu: None, petted: None, napping: false, woke: None, staying: false, likes: None, aww: None, tilt: None, angry: None, pets: Vec::new(), act: None, next_act: None, rub_at: None, rub_dir: 0.0, purred: false, was_on_air: false, was_dozing: false, babble: None, visit: None, solid_seen: Vec::new(), leap: None, point: None, fussed: None, clawing: false, touched: None, marks_gen: 0 }
+        CatState { perch: None, x: 0.5, walk: None, leaving_for: None, gone: None, popped: None, next_walk: None, held: None, dropped: None, poked: None, pokes: 0, bubble: None, head_since: None, flinch: None, back: None, was_connected: false, seen_connected: false, said: Vec::new(), glance: None, nod: None, menu: None, page: MenuPage::Main, petted: None, napping: false, woke: None, staying: false, likes: None, aww: None, tilt: None, angry: None, pets: Vec::new(), act: None, next_act: None, rub_at: None, rub_dir: 0.0, purred: false, was_on_air: false, was_dozing: false, babble: None, visit: None, solid_seen: Vec::new(), leap: None, point: None, fussed: None, clawing: false, touched: None, marks_gen: 0 }
     }
 }
 
@@ -1795,7 +1867,7 @@ pub fn moving(state: &TuxMix) -> bool {
     // A stretch, a scratch, a rub and a pet are motion too (Fable's
     // review: in a quiet app they ran at 2 frames a second).
     let acting = c.act.is_some_and(|(act, at)| fresh(Some(at), act.secs()));
-    acting || c.visit.is_some() || c.leap.is_some() || fresh(c.rub_at, RUB) || fresh(c.petted, PET) || c.walk.is_some() || c.gone.is_some() || c.held.is_some() || fresh(c.popped, POP) || fresh(c.poked, WOBBLE) || fresh(c.bubble.as_ref().map(|b| b.1), TALK) || fresh(c.head_since, SHOO_DWELL + 0.2) || fresh(c.flinch, FLINCH) || fresh(c.back, CHEER) || fresh(c.nod, NOD)
+    acting || c.visit.is_some() || c.leap.is_some() || fresh(c.rub_at, RUB) || fresh(c.petted, PET) || c.walk.is_some() || c.gone.is_some() || c.held.is_some() || fresh(c.popped, POP) || fresh(c.poked, WOBBLE) || fresh(c.bubble.as_ref().map(|b| b.1), TALK) || fresh(c.head_since, SHOO_DWELL + 0.2) || fresh(c.flinch, FLINCH) || fresh(c.back, CHEER) || fresh(c.nod, NOD) || fresh(c.angry, ANGRY) || fresh(c.aww, AWW) || fresh(c.tilt, TILT)
 }
 
 /// The pointer on the cat: a poke (a wobble and a tip or badges), a drag
@@ -1851,13 +1923,69 @@ pub fn on_pointer(state: &mut TuxMix, message: &Message) {
             state.cat.head_since = None;
             settle(state, now, s);
             state.cat.menu = Some(r);
+            state.cat.page = MenuPage::Main;
         }
         Message::CatMenuClose => state.cat.menu = None,
+        // A page turn, or a trick: the menu stays, to try the next.
+        Message::CatPick(CatPick::Page(p)) => state.cat.page = p,
+        Message::CatPick(CatPick::Show(show)) => play(state, show, now, s),
         Message::CatPick(pick) => {
             state.cat.menu = None;
             pick_from_menu(state, pick, now, s);
         }
         _ => on_pointer_drag(state, message, now, s),
+    }
+}
+
+/// One of its animations, now, as if what sets it off had happened.
+fn play(state: &mut TuxMix, show: Show, now: Instant, s: f32) {
+    // With Animations off it stays still: say so, and change nothing.
+    if !state.animations {
+        state.cat.poked = Some(now);
+        state.cat.bubble = Some(("Animations are off: switch them on in View.".to_string(), now));
+        return;
+    }
+    // No yawn on air (as a stretch it does by itself).
+    if show == Show::Stretch && air_light(state).is_some() {
+        return;
+    }
+    settle(state, now, s);
+    let c = &mut state.cat;
+    c.napping = false;
+    // Woken by the trick, not stretching on top of it (Fable's review).
+    c.was_dozing = false;
+    c.woke = Some(now);
+    c.act = None;
+    c.flinch = None;
+    c.back = None;
+    c.angry = None;
+    c.nod = None;
+    c.rub_at = None;
+    c.aww = None;
+    c.tilt = None;
+    c.petted = None;
+    match show {
+        Show::Stretch => c.act = Some((Act::Stretch, now)),
+        Show::Groom => c.act = Some((Act::Groom, now)),
+        Show::LookAround => c.act = Some((Act::LookAround, now)),
+        Show::Loaf => c.act = Some((Act::Loaf, now)),
+        Show::Pounce => c.act = Some((Act::Pounce, now)),
+        Show::Pet => c.petted = Some(now),
+        Show::Flinch => c.flinch = Some(now),
+        Show::Cheer => c.back = Some(now),
+        Show::Angry => c.angry = Some(now),
+        Show::Nod => c.nod = Some(now),
+        Show::Rub => {
+            c.likes = Some(now);
+            c.rub_at = Some(now);
+            c.rub_dir = 0.0;
+            c.purred = false;
+        }
+        Show::Aww => c.aww = Some(now),
+        Show::Tilt => c.tilt = Some(now),
+    }
+    if show == Show::Pet && state.ui_sounds {
+        crate::sounds::play(cat_or_figure(state, crate::sounds::Sound::Purr), state.ui_sound_db);
     }
 }
 
@@ -1925,6 +2053,8 @@ fn pick_from_menu(state: &mut TuxMix, pick: CatPick, now: Instant, s: f32) {
             state.notice = Some((format!("{} is hidden. Bring it back on the View page, or in Audra settings \u{2192} App.", helper_name(state, true)), now));
         }
         CatPick::Talk => talk(state, now, s),
+        // Handled in `on_pointer`: the menu stays open for them.
+        CatPick::Page(_) | CatPick::Show(_) => {}
     }
 }
 
@@ -2349,6 +2479,9 @@ pub fn overlay<'a>(state: &TuxMix) -> Element<'a, Message> {
     // A stretch (and a yawn) or a scratch behind the ear: only sitting
     // free, with Animations on (Fable's review: one went on while it was
     // carried, walking or still).
+    // A lean an act makes itself (the pounce's rock): already on its own
+    // side, so the rub's panel side below doesn't scale or flip it.
+    let mut act_lean: Option<f32> = None;
     let free_to_act = !still(state) && c.held.is_none() && c.walk.is_none() && c.gone.is_none();
     if let Some((act, a)) = pinned_act().or_else(|| c.act.filter(|_| free_to_act).map(|(act, at)| (act, now.saturating_duration_since(at).as_secs_f32()))) {
         match act {
@@ -2387,7 +2520,7 @@ pub fn overlay<'a>(state: &TuxMix) -> Element<'a, Message> {
                 // A give on landing: a short squash back down.
                 let give = if (1.25..1.45).contains(&a) { 0.35 * (std::f32::consts::PI * (a - 1.25) / 0.2).sin() } else { 0.0 };
                 pose.loaf = (0.8 * low).max(give);
-                pose.lean = if a < 0.9 { 0.035 * (std::f32::consts::TAU * 3.2 * a).sin() * low } else { 0.0 };
+                act_lean = Some(if a < 0.9 { 0.035 * (std::f32::consts::TAU * 3.2 * a).sin() * low } else { 0.0 });
                 pose.tail = (std::f32::consts::TAU * 4.0 * a).sin();
                 pose.tail_up = pose.tail_up.min(-0.3 * low);
                 pose.ears = -0.6;
@@ -2436,7 +2569,7 @@ pub fn overlay<'a>(state: &TuxMix) -> Element<'a, Message> {
         pose.rake = std::f32::consts::TAU * 2.4 * a;
         pose.ears = -0.5;
     } else {
-        pose.lean *= dir;
+        pose.lean = lean_on_side(pose.lean, act_lean, dir);
     }
     pose.tilt += 1.2 * pose.lean;
     let claw_side = (scratching || pinned_claw()).then_some(if dir >= 0.0 { -1.0 } else { 1.0 });
@@ -2610,6 +2743,12 @@ fn pick_act(last: Option<Act>, r: f32) -> Act {
 
 /// A capture's pinned act (`AUDRA_CAT_ACT`: "stretch" or "scratch", with
 /// its seconds after a comma, e.g. "scratch,0.6").
+/// The lean drawn: a rub's turned to the side of its panel (`dir`, 0 with
+/// no panel beside it); an act's own lean (the pounce's rock) as it is.
+fn lean_on_side(rub_lean: f32, act_lean: Option<f32>, dir: f32) -> f32 {
+    act_lean.unwrap_or(rub_lean * dir)
+}
+
 fn pinned_act() -> Option<(Act, f32)> {
     static PIN: OnceLock<Option<(Act, f32)>> = OnceLock::new();
     *PIN.get_or_init(|| {
@@ -2660,6 +2799,13 @@ fn menu_layer<'a>(state: &TuxMix, cat: Rectangle) -> Element<'a, Message> {
             .style(crate::theme::ghost_button)
             .on_press(Message::CatPick(pick))
     };
+    let item_msg = |label: &str, msg: Message| {
+        button(text(label.to_string()).size(crate::theme::TEXT_SM * ui))
+            .width(Length::Fill)
+            .padding([4.0 * ui, 10.0 * ui])
+            .style(crate::theme::ghost_button)
+            .on_press(msg)
+    };
     // As it looks: asleep only when it's drawn asleep (Fable's review: on
     // air or unplugged a napping cat looks awake, and "Wake up" misled).
     let asleep = matches!(held_mood(state, Instant::now()), Mood::Dozing);
@@ -2667,17 +2813,58 @@ fn menu_layer<'a>(state: &TuxMix, cat: Rectangle) -> Element<'a, Message> {
         .into_iter()
         .map(|k| (k.label(), state.cat_kind == k, Some(Message::CatPick(CatPick::Kind(k)))))
         .collect();
-    let menu = column![
-        item("Say something", CatPick::Talk),
-        item("A tip", CatPick::Tip),
-        item("My badges", CatPick::Badges),
-        if asleep { item("Wake up", CatPick::Wake) } else { item("Take a nap", CatPick::Nap) },
-        if c.staying { item("Wander about", CatPick::Wander) } else { item("Stay here", CatPick::Stay) },
-    ]
-    // The same segmented track as Audra settings' "Your cat" (not for a
-    // figure of the user's own: it would change nothing).
-    .push(state.figure.is_none().then(|| container(crate::sidebar::segmented(&cells, ui)).padding([3.0 * ui, 4.0 * ui])))
-    .push(item(&format!("Hide {}", helper_name(state, false)), CatPick::Hide))
+    let back = || item("\u{2039} Back", CatPick::Page(MenuPage::Main));
+    let menu = match c.page {
+        MenuPage::Main => column![
+            item("Say something", CatPick::Talk),
+            item("A tip", CatPick::Tip),
+            item("My badges", CatPick::Badges),
+            if asleep { item("Wake up", CatPick::Wake) } else { item("Take a nap", CatPick::Nap) },
+            if c.staying { item("Wander about", CatPick::Wander) } else { item("Stay here", CatPick::Stay) },
+        ]
+        // The same segmented track as Audra settings' "Your cat" (not for a
+        // figure of the user's own: it would change nothing).
+        .push(state.figure.is_none().then(|| container(crate::sidebar::segmented(&cells, ui)).padding([3.0 * ui, 4.0 * ui])))
+        .push(item("Change helper \u{203a}", CatPick::Page(MenuPage::Helpers)))
+        // The cat's own animations: a figure has only its few poses.
+        .push(state.figure.is_none().then(|| item("Tricks \u{203a}", CatPick::Page(MenuPage::Tricks))))
+        .push(item(&format!("Hide {}", helper_name(state, false)), CatPick::Hide)),
+        MenuPage::Helpers => {
+            // Lit as drawn: the cat while a chosen figure can't be shown.
+            let pick = |label: String, lit: bool, msg: Message| {
+                button(text(if lit { format!("\u{2713} {label}") } else { format!("   {label}") }).size(crate::theme::TEXT_SM * ui))
+                    .width(Length::Fill)
+                    .padding([4.0 * ui, 10.0 * ui])
+                    .style(crate::theme::ghost_button)
+                    .on_press(msg)
+            };
+            let mut col = column![back(), pick("The cat".into(), state.figure.is_none(), Message::SetHelperFigure(None))];
+            for (id, f) in &state.figures_found {
+                if let Ok(name) = f {
+                    col = col.push(pick(name.clone(), state.figure.is_some() && state.helper_figure.as_ref() == Some(id), Message::SetHelperFigure(Some(id.clone()))));
+                }
+            }
+            // The built-in ones not added yet, one press each.
+            for ex in crate::figure::Example::ALL {
+                let added = state.figures_found.iter().any(|(id, f)| f.is_ok() && (id == ex.folder() || id.strip_prefix(ex.folder()).is_some_and(|r| r.starts_with('-'))));
+                if !added {
+                    col = col.push(pick(ex.label().into(), false, Message::FigureTryExample(ex)));
+                }
+            }
+            col.push(item_msg("   Add your own\u{2026}", Message::FigureAdd))
+        }
+        MenuPage::Tricks => {
+            let mut col = column![back()];
+            for pair in Show::ALL.chunks(2) {
+                let mut r = iced::widget::row![].spacing(1.0 * ui);
+                for &sh in pair {
+                    r = r.push(item(sh.label(), CatPick::Show(sh)));
+                }
+                col = col.push(r);
+            }
+            col
+        }
+    }
     .spacing(1.0 * ui)
     .width(Length::Fixed(MENU_W * ui));
     // Presses on the card's own padding stay on it (they closed it).
@@ -2686,7 +2873,14 @@ fn menu_layer<'a>(state: &TuxMix, cat: Rectangle) -> Element<'a, Message> {
     // left of it (Fable's review: 12 px from the click it hid the cat's
     // half, and flipped over its face at the right edge).
     let (w, h) = state.window_size.unwrap_or((1280.0, 725.0));
-    let (mw, mh) = (MENU_W * ui + 8.0 * ui, MENU_H * ui);
+    // Its height as the page has rows (the helpers page grows a row a
+    // figure; Fable's review: placed by a fixed height it ran off the foot).
+    let rows = match c.page {
+        MenuPage::Main => 9.0,
+        MenuPage::Helpers => 5.0 + state.figures_found.len() as f32,
+        MenuPage::Tricks => 8.0,
+    };
+    let (mw, mh) = (MENU_W * ui + 8.0 * ui, (rows * MENU_ROW + 8.0).max(MENU_H) * ui);
     let gap = 8.0 * ui;
     let right = cat.x + cat.width + gap;
     let x = if right + mw <= w - 8.0 { right } else { (cat.x - gap - mw).max(8.0) };
@@ -2702,7 +2896,9 @@ fn menu_layer<'a>(state: &TuxMix, cat: Rectangle) -> Element<'a, Message> {
 
 /// The menu's width and about its height, at scale 1.
 const MENU_W: f32 = 190.0;
-const MENU_H: f32 = 186.0;
+const MENU_H: f32 = 120.0;
+/// One row of the menu, about, at scale 1.
+const MENU_ROW: f32 = 26.0;
 
 /// The cat as the control socket reports it (`audra_cat_state`, for
 /// testing its interactions; the owner, 2026-11-30: "we might need a mcp
@@ -2767,7 +2963,12 @@ pub fn action(state: &TuxMix, name: &str) -> Result<Message, String> {
         "girl" => pick(CatPick::Kind(CatKind::Girl)),
         "neither" => pick(CatPick::Kind(CatKind::Neither)),
         "show" => Ok(Message::SetHelperCat(true)),
-        _ => Err(format!("no cat action {name}: pet, menu, close, talk, tip, badges, nap, wake, stay, wander, hide, boy, girl, neither, show, jump")),
+        "tricks" => pick(CatPick::Page(MenuPage::Tricks)),
+        "helpers" => pick(CatPick::Page(MenuPage::Helpers)),
+        n if Show::ALL.iter().any(|s| s.label().eq_ignore_ascii_case(n)) => {
+            pick(CatPick::Show(*Show::ALL.iter().find(|s| s.label().eq_ignore_ascii_case(n)).unwrap()))
+        }
+        _ => Err(format!("no cat action {name}: pet, menu, close, talk, tip, badges, nap, wake, stay, wander, hide, boy, girl, neither, show, jump, tricks, helpers, or a trick by its name")),
     }
 }
 
@@ -4523,6 +4724,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_pounce_rocks_whatever_side_the_last_rub_was() {
+        // Its rock used to be multiplied by the last rub's panel side: gone
+        // after a rub in place (0), mirrored after one to the right (-1).
+        for dir in [0.0, 1.0, -1.0] {
+            assert_eq!(lean_on_side(0.0, Some(0.03), dir), 0.03, "side {dir}");
+        }
+        // A rub still leans toward its panel, and not at all without one.
+        assert_eq!(lean_on_side(0.2, None, -1.0), -0.2);
+        assert_eq!(lean_on_side(0.2, None, 0.0), 0.0);
+    }
+
+    #[test]
     fn it_blinks_about_once_every_four_seconds_and_briefly() {
         // In 400 s at 10 ms steps: a blink per 4 s window, a few doubled.
         let steps = 40_000;
@@ -5256,6 +5469,49 @@ mod tests {
     }
 
     #[test]
+    fn its_menu_turns_pages_and_plays_every_trick() {
+        let mut st = crate::app::new(true, None, None);
+        st.ui_sounds = false;
+        st.animations = true;
+        let at = Rectangle { x: 380.0, y: 230.0, width: 44.0, height: 76.0 };
+        on_pointer(&mut st, &Message::CatMenu(at));
+        // A page turn keeps the menu open; opening it again starts on its
+        // first page.
+        on_pointer(&mut st, &Message::CatPick(CatPick::Page(MenuPage::Tricks)));
+        assert!(menu_open(&st) && st.cat.page == MenuPage::Tricks);
+        on_pointer(&mut st, &Message::CatMenuClose);
+        on_pointer(&mut st, &Message::CatMenu(at));
+        assert_eq!(st.cat.page, MenuPage::Main);
+        // Every trick plays its own animation, and the menu stays for the
+        // next one.
+        on_pointer(&mut st, &Message::CatPick(CatPick::Page(MenuPage::Tricks)));
+        for show in Show::ALL {
+            on_pointer(&mut st, &Message::CatPick(CatPick::Show(show)));
+            assert!(menu_open(&st), "{show:?} closed the menu");
+            let now = Instant::now();
+            let playing = match show {
+                Show::Stretch => matches!(st.cat.act, Some((Act::Stretch, _))),
+                Show::Groom => matches!(st.cat.act, Some((Act::Groom, _))),
+                Show::LookAround => matches!(st.cat.act, Some((Act::LookAround, _))),
+                Show::Loaf => matches!(st.cat.act, Some((Act::Loaf, _))),
+                Show::Pounce => matches!(st.cat.act, Some((Act::Pounce, _))),
+                Show::Pet => st.cat.petted.is_some(),
+                Show::Flinch => matches!(mood(&st, now), Mood::Flinch(_)),
+                Show::Cheer => matches!(mood(&st, now), Mood::Cheer(_)),
+                Show::Angry => matches!(mood(&st, now), Mood::Angry(_)),
+                Show::Nod => matches!(mood(&st, now), Mood::Nod(_)),
+                Show::Rub => matches!(mood(&st, now), Mood::Rub(_)),
+                Show::Aww => matches!(mood(&st, now), Mood::Aww(_)),
+                Show::Tilt => matches!(mood(&st, now), Mood::Tilt(_)),
+            };
+            assert!(playing, "{show:?} didn't play");
+        }
+        // The helpers page lists the cat first, lit.
+        on_pointer(&mut st, &Message::CatPick(CatPick::Page(MenuPage::Helpers)));
+        assert!(menu_open(&st) && st.cat.page == MenuPage::Helpers);
+    }
+
+    #[test]
     fn a_click_pets_it_and_a_right_click_opens_its_menu() {
         let mut st = crate::app::new(true, None, None);
         st.ui_sounds = false;
@@ -5891,6 +6147,8 @@ mod tests {
         st.cat.nod = Some(Instant::now());
         assert!(moving(&st), "a nod is drawn at the fast rate");
         st.cat.nod = Some(Instant::now() - Duration::from_secs(1));
+        // (The mute above set off an "aww", itself drawn fast now.)
+        (st.cat.aww, st.cat.tilt, st.cat.angry) = (None, None, None);
         assert!(!moving(&st));
         st.cat.nod = Some(t2);
         notice(&mut st, t2 + Duration::from_millis(500));

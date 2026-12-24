@@ -70,6 +70,10 @@ pub struct Workspace {
     pub mirrors: Vec<crate::mixops::Mirror>,
     #[serde(default)]
     pub scroll_marks: Option<[[Option<f32>; 2]; 3]>,
+    /// The strips the marks name (`TuxMix::scroll_mark_strips`): without
+    /// them a loaded mark read "→ Mark 1".
+    #[serde(default)]
+    pub scroll_mark_strips: Option<[[Option<ChannelId>; 2]; 3]>,
     /// The snapshot slots' names (manual 21.5.2).
     #[serde(default)]
     pub snapshot_names: Vec<Option<String>>,
@@ -138,6 +142,7 @@ pub fn capture(state: &TuxMix, name: &str) -> Workspace {
         },
         mirrors: state.mirrors.clone(),
         scroll_marks: Some(state.scroll_marks),
+        scroll_mark_strips: Some(state.scroll_mark_strips),
         snapshot_names: state.snapshot_names.to_vec(),
         snapshot_fx: state.snapshot_fx.to_vec(),
         hidden: sorted_channels(state.hidden.iter().copied()),
@@ -260,6 +265,7 @@ pub fn apply(state: &mut TuxMix, mut ws: Workspace) -> bool {
     state.no_trim_outputs = ws.no_trim_outputs.into_iter().collect();
     state.mirrors = crate::mixops::sane_mirrors(state, &ws.mirrors);
     state.scroll_marks = ws.scroll_marks.unwrap_or_default();
+    state.scroll_mark_strips = ws.scroll_mark_strips.unwrap_or_default();
     state.prefs_dirty = true;
     state.notice = Some((
         format!("Workspace \"{}\" loaded. Undo (Ctrl+Z) brings the mix back.", ws.name),

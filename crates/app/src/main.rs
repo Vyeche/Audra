@@ -337,6 +337,9 @@ enum OpenPanel {
     /// Phones as the mix being edited: the strips' routing fields say
     /// "Phones 3/4", the longest common name, beside the narrow switch.
     MixPhones,
+    /// ADAT3/4's recording looped from its output: the LOOP tag on the
+    /// input's tape (the owner, 2026-12-10: "loop is strangly squeezed").
+    InputLooped,
     /// Dim on: its note under Main's name.
     DimOn,
     /// PAD just switched off on AN1: the gain dipped, and the notice says why.
@@ -483,6 +486,7 @@ fn parse_open(args: &[String]) -> Option<OpenPanel> {
         Some("sides-apart") => Some(OpenPanel::SidesApart),
         Some("talkback-on") => Some(OpenPanel::TalkbackOn),
         Some("mix-phones") => Some(OpenPanel::MixPhones),
+        Some("input-looped") => Some(OpenPanel::InputLooped),
         Some("dim-on") => Some(OpenPanel::DimOn),
         Some("pad-off") => Some(OpenPanel::PadOff),
         Some("pad-on") => Some(OpenPanel::PadOn),
@@ -494,7 +498,7 @@ fn parse_open(args: &[String]) -> Option<OpenPanel> {
         Some("kb-about") => Some(OpenPanel::KbAbout),
         Some("kb-store") => Some(OpenPanel::KbStore),
         Some(other) => {
-            eprintln!("Unknown --open value {other:?} (use settings|settings-mixer|settings-monitor|settings-look|settings-remote|settings-app|device|about|workspaces|room-eq|eq|input|input-in3|playback|output-eq|phones-eq|phones-ms|fx-faders|output|phones|patch-pulse|path-pulse|collapsed|focus|focus-select|tray-ask|kb-counter|kb-panel|kb-matrix|quick-todo|tricks|tricks-about|mute-fx|fx-save|kb-fx|kb-settings|kb-quick|kb-eq|quick-speakers|milestone|milestone-late|guide-step|guide-done|quick-lively|quick-unlit|fx-heard|masters|kb-page|kb-about|kb-store|sides-apart|talkback-on|pad-off|pad-on|pad-folded|open-mic-seen|take-saved|fx-key|dim-on|mix-phones), opening none");
+            eprintln!("Unknown --open value {other:?} (use settings|settings-mixer|settings-monitor|settings-look|settings-remote|settings-app|device|about|workspaces|room-eq|eq|input|input-in3|playback|output-eq|phones-eq|phones-ms|fx-faders|output|phones|patch-pulse|path-pulse|collapsed|focus|focus-select|tray-ask|kb-counter|kb-panel|kb-matrix|quick-todo|tricks|tricks-about|mute-fx|fx-save|kb-fx|kb-settings|kb-quick|kb-eq|quick-speakers|milestone|milestone-late|guide-step|guide-done|quick-lively|quick-unlit|fx-heard|masters|kb-page|kb-about|kb-store|sides-apart|talkback-on|pad-off|pad-on|pad-folded|open-mic-seen|take-saved|fx-key|dim-on|mix-phones|input-looped), opening none");
             None
         }
         None => None,
@@ -996,6 +1000,12 @@ fn open_panel(state: &mut app::TuxMix, panel: OpenPanel) {
         OpenPanel::DimOn => {
             state.sidebar_tab = None;
             let _ = app::update(state, app::Message::DimToggle);
+        }
+        OpenPanel::InputLooped => {
+            use tuxmix_core::RmeDevice;
+            state.sidebar_tab = None;
+            // ADAT3/4 is input pair 3; its output the same pair.
+            let _ = state.device.set_loopback(3, true);
         }
         OpenPanel::MixPhones => {
             state.sidebar_tab = None;
@@ -1708,7 +1718,7 @@ fn capture_offscreen(state: &mut app::TuxMix, path: &Path, size: Size, cursor: O
         &mut iced::advanced::clipboard::Null,
         &mut messages,
     );
-    // `AUDRA_PROBE="wheel X Y; press X Y; hover X Y; snap F; row N F; perches"`:
+    // `AUDRA_PROBE="wheel X Y; press X Y; rpress X Y; hover X Y; snap F; row N F; perches"`:
     // send each gesture to the UI as laid out here and print the messages
     // it makes; with `AUDRA_PROBE_APPLY=1` they are applied too and the
     // window rebuilt, as a running window does (an opened list says so,
@@ -1819,6 +1829,11 @@ fn capture_offscreen(state: &mut app::TuxMix, path: &Path, size: Size, cursor: O
                     sent.push(iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)));
                     sent.push(iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)));
                 }
+                // `rpress X Y`: a right-click (the cat's menu).
+                "rpress" => {
+                    sent.push(iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)));
+                    sent.push(iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Right)));
+                }
                 other => {
                     eprintln!("probe {gesture:?}: unknown gesture {other:?}");
                     continue;
@@ -1856,13 +1871,17 @@ fn capture_offscreen(state: &mut app::TuxMix, path: &Path, size: Size, cursor: O
                     // ("Hear" is not among them: it held back only Make it
                     // heard, which sets two levels; every sound's message
                     // has "Sound" or "Clap" in its name.)
+                    // ("Figure": the cat's menu adds, picks and writes helper
+                    // figures, a folder dialog among them.)
                     // ("Audition" is the clap through the effects: the list
                     // had "Clap", which no message is named; the same job.)
-                    const HELD: [&str; 22] = [
+                    const HELD: [&str; 23] = [
                         "File", "Folder", "Import", "Export", "Pick", "Url", "ProAudio", "Autostart", "Launcher", "Quit", "Record", "Take", "Sound",
-                        "Audition", "FunctionKey", "Device", "Engine", "Shape", "Dyn", "Voice", "Midi", "Osc",
+                        "Audition", "FunctionKey", "Device", "Engine", "Shape", "Dyn", "Voice", "Midi", "Osc", "Figure",
                     ];
-                    if HELD.iter().any(|h| whole.contains(h)) {
+                    // The cat's own menu picks reach nothing outside Audra.
+                    let cat_menu = ["CatPick(Page", "CatPick(Show", "CatPick(Kind"].iter().any(|c| whole.starts_with(c));
+                    if !cat_menu && HELD.iter().any(|h| whole.contains(h)) {
                         eprintln!("probe {gesture}: {name} not applied (it would reach the desktop or the sound system)");
                         continue;
                     }

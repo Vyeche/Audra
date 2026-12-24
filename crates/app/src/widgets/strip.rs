@@ -295,11 +295,9 @@ pub struct RouteChoice {
     pub pair: usize,
     pub label: String,
     pub active: bool,
-    /// Shown in the closed field: the name alone, led by `lead` figure
-    /// spaces so it stands in the middle of the field (the list can't
-    /// centre it, and padding would indent the open list too).
+    /// The closed field's choice: shows no text (the name is drawn over
+    /// the field, centred, as the list can't centre its own).
     pub in_field: bool,
-    pub lead: usize,
 }
 
 impl PartialEq for RouteChoice {
@@ -313,7 +311,9 @@ impl Eq for RouteChoice {}
 impl std::fmt::Display for RouteChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.in_field {
-            write!(f, "{}{}", "\u{2007}".repeat(self.lead), self.label)
+            // The closed field draws no text of its own: the name stands
+            // over it, centred by its drawn width (`strip`'s foot).
+            Ok(())
         } else if self.active {
             // A slim mark and no gap: the list is as wide as its key, and
             // "\u{25b8} Phones 3/4" lost its last figure there (critiques
@@ -360,10 +360,9 @@ pub(crate) fn full_width(_cid: ChannelId) -> f32 {
 /// How long a strip's collapse/expand width transition takes — longer than
 /// the meter's 50ms interp window since this is a much bigger, structural
 /// change (the whole card growing or shrinking), not a small value nudge.
-/// Same linear ease-style interpolation as `fader::MeterFrame`, just a
-/// dedicated type since the duration and the thing being interpolated
-/// (a pixel width, not a volume/pan value) are both different.
-const COLLAPSE_INTERP_MS: f32 = 160.0;
+/// Eased in and out (the owner, 2026-12-09: "as smooth as butter when
+/// sliding"; a flat-speed slide after a 150 ms wait read as lag).
+const COLLAPSE_INTERP_MS: f32 = 180.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CollapseAnim {
@@ -384,12 +383,13 @@ pub struct CollapseAnim {
     pub open_ms: f32,
 }
 
-/// A fold's fading-out step (`CollapseAnim::close_ms`).
-pub const CLOSE_MS: f32 = 150.0;
+/// A fold's fading-out step (`CollapseAnim::close_ms`): short, so the
+/// slide starts almost at the click (it was 150 ms, felt as a lag).
+pub const CLOSE_MS: f32 = 60.0;
 /// An unfold's: the folded rail's few keys go quicker.
-pub const UNFOLD_CLOSE_MS: f32 = 90.0;
+pub const UNFOLD_CLOSE_MS: f32 = 50.0;
 /// Fading in after either (`CollapseAnim::open_ms`).
-pub const OPEN_MS: f32 = 140.0;
+pub const OPEN_MS: f32 = 110.0;
 
 impl CollapseAnim {
     fn ms(&self, now: Instant) -> f32 {
@@ -398,6 +398,9 @@ impl CollapseAnim {
 
     pub fn at(&self, now: Instant) -> f32 {
         let t = ((self.ms(now) - self.close_ms) / COLLAPSE_INTERP_MS).clamp(0.0, 1.0);
+        // Ease in and out: it sets off gently and settles, no jolt at
+        // either end.
+        let t = t * t * (3.0 - 2.0 * t);
         self.prev + (self.value - self.prev) * t
     }
 
@@ -524,6 +527,10 @@ pub struct StripParams<'a> {
     /// The Free Routing Mode: a pick in the routing field moves this strip
     /// alone; else it picks the mix being edited.
     pub free_route: bool,
+    /// A routing list is open (any strip's): the field's tip stays shut,
+    /// or it lay across the open list (the owner, 2026-12-10: "tooltip is
+    /// hard to read").
+    pub route_menu_open: bool,
     /// The FX mini fader beside the fader; `None` where the strip has no
     /// room for it (a short fader) or no FX at all.
     pub fx_mini: Option<FxMini>,
@@ -2508,20 +2515,32 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     } else if !p.routes.is_empty() {
         // TotalMix's field is the name alone on a band, no arrow (the owner,
         // 2026-11-06: "non of these have dropdowns"); a click opens the
-        // list. The name stands in the middle, led by figure spaces (about a
-        // character's width each), and is cut short with an
+        // list. The name stands in the middle (drawn over the field, below),
+        // and is cut short with an
         // ellipsis where the field hasn't room for it all (a role with a
         // number, "Phones 2 (AS1/2)", wrapped and overflowed; the reviewer).
         // Its 2px sides and a closer guess of a 12px letter (Atkinson runs
         // about 0.48 em; 0.56 cut "Main 1/2" short beside the switch).
         let field_w = foot_w - 2.0 * theme::SPACE_TIGHT * scale;
-        let char_w = 0.5 * theme::TEXT_SM * scale;
+        // A name that only just fits is set a little smaller, down to 85%,
+        // to keep 3 px clear of the rim: on the owner's screen "Phones 3/4"
+        // touched both sides (2026-12-09), its letters a touch wider than
+        // in the captures. Judged at a wide guess (0.6 em a letter).
+        // The name as shown (a long one is cut short first: Fable's review,
+        // "Phones 2 (AS1/2)" shrank though only "Phones 2" shows).
+        let full_room = (field_w / (0.5 * theme::TEXT_SM * scale)).floor().max(4.0) as usize;
+        let name_len = p.routes.iter().find(|r| r.pair == out).map_or(0, |r| fit_name(&r.label, full_room).chars().count()).max(1) as f32;
+        let fit = ((field_w - 6.0 * scale) / (name_len * 0.6 * theme::TEXT_SM * scale)).clamp(0.85, 1.0);
+        let text_size = theme::TEXT_SM * scale * fit;
+        let char_w = 0.5 * text_size;
         let room = (field_w / char_w).floor().max(4.0) as usize;
-        let current = p.routes.iter().find(|r| r.pair == out).cloned().map(|r| {
-            let label = fit_name(&r.label, room);
-            let lead = (room.saturating_sub(label.chars().count())) / 2;
-            RouteChoice { in_field: true, lead, label, ..r }
-        });
+        // The name over the field, centred by the toolkit from the letters
+        // as they draw: guessed figure-space leads came out a few px off on
+        // the owner's screen, "Phones 3/4" hugging one rim or the other
+        // (2026-12-10). A plain text takes no press, so the field under it
+        // still opens its list.
+        let shown = p.routes.iter().find(|r| r.pair == out).map(|r| fit_name(&r.label, room));
+        let current = p.routes.iter().find(|r| r.pair == out).cloned().map(|r| RouteChoice { in_field: true, ..r });
         let field = iced::widget::pick_list(p.routes.clone(), current, move |r: RouteChoice| {
             Message::SetStripRoute(cid, r.pair)
         })
@@ -2537,21 +2556,35 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         // five themes, critique #99 B, third round). The field's own 2px
         // sides keep its name off its edge.
         .padding([theme::SPACE_TIGHT * scale, 0.0])
-        .text_size(theme::TEXT_SM * scale)
+        .text_size(text_size)
         .width(Length::Fill);
+        let name = text(shown.unwrap_or_default())
+            .size(text_size)
+            .color(theme::text_primary())
+            .wrapping(advanced_text::Wrapping::None)
+            .center()
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let field = iced::widget::stack![field, name];
         // Always inside its hint: taking the hint away while the list was
         // open changed the field's place in the tree, which reset the open
         // list, so a pick took two clicks (the owner, 2026-11-10: "I have
         // to click twice"; the hint over the list was "a non-issue").
-        foot = Some(hint(
-            field,
-            if p.free_route {
-                "Where this strip's fader goes (free routing: this strip only). An arrow in the list marks the outputs it already plays in"
-            } else {
-                "The mix this fader sets. Pick another to edit that mix; \u{203a} marks where this strip already plays"
-            },
-            scale,
-        ));
+        // While a list is open its tip stays shut (it lay across the list),
+        // the tooltip kept around the field so the open list isn't reset.
+        foot = Some(if p.route_menu_open {
+            tooltip(field, iced::widget::Space::new(), tooltip::Position::Top).into()
+        } else {
+            hint(
+                field,
+                if p.free_route {
+                    "Where this strip's fader goes (free routing: this strip only). An arrow in the list marks the outputs it already plays in"
+                } else {
+                    "The mix this fader sets. Pick another to edit that mix; \u{203a} marks where this strip already plays"
+                },
+                scale,
+            )
+        });
     }
 
     // The per-strip route pill ("AN1/2 ▸") that used to sit here is gone:
@@ -2799,24 +2832,28 @@ mod tests {
         // under the veil, the folded contents fade in at their width.
         let a = CollapseAnim { prev: STRIP_W, value: COLLAPSED_W, since: Instant::now(), close_ms: CLOSE_MS, open_ms: OPEN_MS };
         let at = |ms: u64| a.since + Duration::from_millis(ms);
-        assert_eq!(a.at(at(100)), STRIP_W, "the card keeps its width while it fades");
-        assert!(a.leaving(at(100)) && !a.leaving(at(160)), "the open layout until the fade is done");
-        assert!((a.veil(at(75)) - 0.5).abs() < 0.02, "half veiled at half the step");
-        assert_eq!(a.veil(at(200)), 1.0, "hidden while it narrows");
-        assert_eq!(a.at(at(150 + 160)), COLLAPSED_W, "narrowed over the usual time");
-        assert!(a.veil(at(150 + 160 + 70)) < 0.6, "the folded contents coming in");
-        assert!(a.is_settling(at(150 + 170)), "still moving while they fade in");
-        assert!(!a.is_settling(at(150 + 160 + 150)) && a.veil(at(150 + 160 + 150)) == 0.0, "and done");
+        // 2026-12-09: the fade before it is short (it felt like a lag).
+        assert_eq!(a.at(at(50)), STRIP_W, "the card keeps its width while it fades");
+        assert!(a.leaving(at(50)) && !a.leaving(at(70)), "the open layout until the fade is done");
+        assert!((a.veil(at(30)) - 0.5).abs() < 0.02, "half veiled at half the step");
+        assert_eq!(a.veil(at(120)), 1.0, "hidden while it narrows");
+        assert_eq!(a.at(at(60 + 180)), COLLAPSED_W, "narrowed over the usual time");
+        assert!(a.veil(at(60 + 180 + 55)) < 0.6, "the folded contents coming in");
+        assert!(a.is_settling(at(60 + 190)), "still moving while they fade in");
+        assert!(!a.is_settling(at(60 + 180 + 120)) && a.veil(at(60 + 180 + 120)) == 0.0, "and done");
         let none = CollapseAnim { close_ms: 0.0, open_ms: 0.0, ..a };
         assert!(none.veil(at(50)) == 0.0 && !none.leaving(at(0)), "Animations off: no veil");
     }
 
     #[test]
-    fn at_interpolates_linearly_from_prev_to_value() {
+    fn at_eases_from_prev_to_value() {
         let a = CollapseAnim { prev: STRIP_W, value: COLLAPSED_W, since: Instant::now(), close_ms: 0.0, open_ms: 0.0 };
         assert_eq!(a.at(a.since), STRIP_W);
-        assert_eq!(a.at(a.since + Duration::from_millis(160)), COLLAPSED_W);
-        let mid = a.at(a.since + Duration::from_millis(80));
+        assert_eq!(a.at(a.since + Duration::from_millis(180)), COLLAPSED_W);
+        // Gentle at the start: a tenth of the way in, under a tenth moved.
+        let early = a.at(a.since + Duration::from_millis(18));
+        assert!((STRIP_W - early) < (STRIP_W - COLLAPSED_W) * 0.1, "eased in");
+        let mid = a.at(a.since + Duration::from_millis(90));
         let expected_mid = (STRIP_W + COLLAPSED_W) / 2.0;
         assert!(
             (mid - expected_mid).abs() < 0.5,
