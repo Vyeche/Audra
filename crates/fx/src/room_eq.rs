@@ -1245,6 +1245,10 @@ mod tests {
         }
     }
 
+    /// What the cap check's yardstick takes on the desktop its budget was
+    /// set on (2026-12-24, the fastest of many).
+    const YARDSTICK_US: f64 = 300.0;
+
     #[test]
     fn the_cap_check_fits_in_a_glide_step() {
         // It runs every 32 samples (667 µs at 48 kHz) while a glide moves;
@@ -1255,30 +1259,39 @@ mod tests {
                 p.sides[s].bands[b] = RoomBand { on: true, kind: BandKind::Peak, freq_hz: 50.0 * 2f32.powi(b as i32), gain_db: -0.5, q: 1.4 };
             }
         }
-        // The fastest of five batches: a shared CI machine (GitHub's
-        // runner measured 430 µs once, 2026-11-30, between passing runs)
-        // stalls now and then; the work itself doesn't change.
+        // The fastest of fifty short batches (about as long as the
+        // yardstick, so a busy machine interrupts both alike); the work
+        // itself doesn't change. Beside each batch, a fixed
+        // sum (`yardstick`) times the machine itself, so a slower one gets
+        // a longer budget and only slower code fails (GitHub issue 63: a
+        // laptop took 408-644 µs with nothing wrong; GitHub's runners
+        // 417-430, the PS4 runner 1349).
+        fn yardstick() -> f64 {
+            let t = std::time::Instant::now();
+            let mut y = 0.0f64;
+            for k in 0..20_000 {
+                let (s, c) = std::hint::black_box(k as f64 * 1e-3).sin_cos();
+                y += (s * s + c * 0.5 + 2.0).log10();
+            }
+            std::hint::black_box(y);
+            t.elapsed().as_secs_f64() * 1e6
+        }
         let mut x = 0.0;
         let mut each = f64::MAX;
-        for _ in 0..5 {
+        let mut sum = f64::MAX;
+        for _ in 0..50 {
+            sum = sum.min(yardstick());
             let t = std::time::Instant::now();
-            for _ in 0..20 {
+            for _ in 0..2 {
                 x += max_boost_db(&p, SR as f64);
             }
-            each = each.min(t.elapsed().as_secs_f64() / 20.0 * 1e6);
+            each = each.min(t.elapsed().as_secs_f64() / 2.0 * 1e6);
         }
         assert!(x.is_finite());
-        // The budget is for a desktop. The PS4 test runner (1.8 GHz, eco
-        // mode) measured 1349 µs (run 125), so there it reports instead.
-        // GitHub's shared runners measured 417-430 µs even as the fastest
-        // of five (the 0.1.5 and 0.1.6 pull requests): there the budget is
-        // the glide step itself, 667 µs less a margin.
-        let budget = if std::env::var_os("GITHUB_ACTIONS").is_some() { 600.0 } else { 400.0 };
-        if std::env::var_os("AUDRA_SLOW_MACHINE").is_some() {
-            eprintln!("cap check: {each:.0} µs a call (budget {budget} µs, not held on a slow machine)");
-        } else {
-            assert!(each < budget, "{each:.0} µs a call (budget {budget} µs)");
-        }
+        // 400 µs on the desktop it was set on, never less.
+        let budget = 400.0 * (sum / YARDSTICK_US).max(1.0);
+        eprintln!("cap check: {each:.0} µs a call, budget {budget:.0} µs (yardstick {sum:.0} µs)");
+        assert!(each < budget || std::env::var_os("AUDRA_SLOW_MACHINE").is_some(), "{each:.0} µs a call (budget {budget:.0} µs)");
     }
 
     #[test]

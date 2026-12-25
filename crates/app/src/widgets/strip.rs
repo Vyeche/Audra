@@ -145,6 +145,13 @@ fn side_pitch(scale: f32) -> f32 {
 /// keeps the same air to its lane as every other strip's (the reviewer:
 /// 5px there, under the 8px floor).
 pub(crate) const RULER_EXTRA: f32 = 16.0;
+/// The foot field's words (a routing name, "FX send"), one size on every
+/// strip (the owner, 2026-12-24: the first strip's "Phones 3/4" stood
+/// larger than the rest, each name being fitted to its own strip). It
+/// keeps "Phones 3/4" about 4px clear inside both rims: at 11px it was
+/// 3px in captures, and on the owner's screen its letters draw a touch
+/// wider (at 12px they touched, 2026-12-09).
+const FOOT_TEXT: f32 = 10.5;
 /// How far apart the side keys stand, and how far the last stands up
 /// from the fader's foot (in its lower half, as the reference's do).
 const SIDE_KEY_SPACING: f32 = 8.0;
@@ -161,12 +168,17 @@ fn readout_h(scale: f32) -> f32 {
     ICON_BTN_H.max(theme::TEXT_NUM + theme::SPACE_SM) * scale
 }
 
-/// The foot row's height: the routing field as it draws (a 12px line at
-/// 1.3, its 2px padding above and below), and the narrow switch beside it
-/// at the same height (the owner, 2026-11-13: "make their height the
+/// The foot row's height: a 12px line at 1.3 with 2px above and below. The
+/// routing field (its smaller words padded out to it, `foot_pad`), LOOP
+/// and the narrow switch beside them are all this tall (the owner, 2026-11-13: "make their height the
 /// same"), on an open card and a folded one alike.
 fn foot_h(scale: f32) -> f32 {
     (theme::TEXT_SM * 1.3 + 2.0 * theme::SPACE_TIGHT) * scale
+}
+
+/// The air over and under the foot field's words, making up `foot_h`.
+fn foot_pad(scale: f32) -> f32 {
+    (foot_h(scale) - FOOT_TEXT * 1.3 * scale) / 2.0
 }
 
 /// The narrow key as a switch on the card's right edge (the owner,
@@ -1384,7 +1396,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // it 19px tall). The room above it stretches, so the key stays put.
     let switch = edge_switch(cid, 0.0, w * scale - side, READOUT_GAP * scale, foot_h(scale), scale, "Expand (Ctrl: this and every strip to its right)");
     let mark = if p.submix_active || matches!(cid, ChannelId::Output(_)) { (theme::SPACE_SM + 3.0) * scale + theme::SPACE_HAIRLINE } else { 0.0 };
-    let foot_pad = theme::SPACE_XL * scale + theme::SPACE_HAIRLINE + mark;
+    let below = theme::SPACE_XL * scale + theme::SPACE_HAIRLINE + mark;
     let rows = column![top, meter, iced::widget::Space::new().height(Length::Fill)]
         .spacing(theme::SPACE_HAIRLINE)
         .width(Length::Fill)
@@ -1394,7 +1406,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let panel = container(veiled(
         column![
             container(rows).padding(iced::Padding { top: theme::SPACE_SM * scale, right: side, bottom: 0.0, left: side }).height(Length::Fill),
-            container(switch).padding(iced::Padding { left: side, bottom: foot_pad, ..iced::Padding::ZERO }),
+            container(switch).padding(iced::Padding { left: side, bottom: below, ..iced::Padding::ZERO }),
         ]
         .spacing(theme::SPACE_HAIRLINE)
         .into(),
@@ -2487,6 +2499,11 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // As wide as the value box's right edge from the card's padding: the
     // switch beside it then stands under the side keys, as before.
     let foot_w = if p.can_collapse { box_right + slot_spare } else { (w - 2.0 * theme::SPACE_MD) * scale };
+    // A row's first strip is wider for its scale's numbers; its field stays
+    // as wide as every other strip's, under the value box, and the numbers'
+    // lane stays empty beside it (the owner, 2026-12-24).
+    let foot_left = if p.ruler_labels { (RULER_EXTRA * scale).min(foot_w.max(0.0)) } else { 0.0 };
+    let foot_w = foot_w - foot_left;
 
     // The routing field (manual 21.3; the owner, 2026-11-06, missed it):
     // at the foot of every input and playback strip, the output its fader
@@ -2501,8 +2518,8 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         foot = Some(hint(
             // Outlined in the lamp, never filled with it (DESIGN.md: the
             // lamp is light, not a button's fill; critique #19).
-            button(text("FX send").size(theme::TEXT_SM * scale).center().width(Length::Fill).color(theme::readable_on_floors(theme::lamp())))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            button(text("FX send").size(FOOT_TEXT * scale).center().width(Length::Fill).color(theme::readable_on_floors(theme::lamp())))
+                .padding([foot_pad(scale), theme::SPACE_SM * scale])
                 .width(Length::Fill)
                 // Its lamp rim held at 3:1 wherever it lands (critique #62
                 // B 1: Daylight's amber rim read 1.76 on the lit strip, the
@@ -2519,19 +2536,10 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         // and is cut short with an
         // ellipsis where the field hasn't room for it all (a role with a
         // number, "Phones 2 (AS1/2)", wrapped and overflowed; the reviewer).
-        // Its 2px sides and a closer guess of a 12px letter (Atkinson runs
-        // about 0.48 em; 0.56 cut "Main 1/2" short beside the switch).
+        // Its 2px sides and a close guess of a letter's width (Atkinson runs
+        // about 0.5 em; 0.56 cut "Main 1/2" short beside the switch).
         let field_w = foot_w - 2.0 * theme::SPACE_TIGHT * scale;
-        // A name that only just fits is set a little smaller, down to 85%,
-        // to keep 3 px clear of the rim: on the owner's screen "Phones 3/4"
-        // touched both sides (2026-12-09), its letters a touch wider than
-        // in the captures. Judged at a wide guess (0.6 em a letter).
-        // The name as shown (a long one is cut short first: Fable's review,
-        // "Phones 2 (AS1/2)" shrank though only "Phones 2" shows).
-        let full_room = (field_w / (0.5 * theme::TEXT_SM * scale)).floor().max(4.0) as usize;
-        let name_len = p.routes.iter().find(|r| r.pair == out).map_or(0, |r| fit_name(&r.label, full_room).chars().count()).max(1) as f32;
-        let fit = ((field_w - 6.0 * scale) / (name_len * 0.6 * theme::TEXT_SM * scale)).clamp(0.85, 1.0);
-        let text_size = theme::TEXT_SM * scale * fit;
+        let text_size = FOOT_TEXT * scale;
         let char_w = 0.5 * text_size;
         let room = (field_w / char_w).floor().max(4.0) as usize;
         // The name over the field, centred by the toolkit from the letters
@@ -2555,7 +2563,9 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         // with it "›Phones 3/4" touched the list's rim (0 px clear in all
         // five themes, critique #99 B, third round). The field's own 2px
         // sides keep its name off its edge.
-        .padding([theme::SPACE_TIGHT * scale, 0.0])
+        // Top and foot make up the row's height round the smaller words, so
+        // the field stays as tall as LOOP and the switch beside it.
+        .padding([foot_pad(scale), 0.0])
         .text_size(text_size)
         .width(Length::Fill);
         let name = text(shown.unwrap_or_default())
@@ -2598,16 +2608,17 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         // STEREO link/split toggle lives in the Settings flyout now
         // (`app.rs::settings_popover`), same as every other channel kind.
         foot = Some(
-            container(hint_text(
-                button(
-                    text(if p.armed_loop { "LOOP?" } else { "LOOP" })
-                        .size(theme::TEXT_SM * scale)
-                        .wrapping(advanced_text::Wrapping::None),
-                )
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            // The routing field's twin (the owner, 2026-12-24: it "looks
+            // ugly", a small grey tile off the value box's middle): as wide,
+            // as tall and as round, cut into the card as M and CUE are.
+            hint_text(
+                button(centered_label(if p.armed_loop { "LOOP?" } else { "LOOP" }, theme::TEXT_SM * scale))
+                    .padding(0)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(foot_h(scale)))
                     // A steady rim while off (critique #104 B: its top read 2.36).
                     .style(theme::split_safe_key(
-                        theme::lamp_button(theme::accent(), theme::Lamp { active: p.loopback, armed: p.armed_loop, waiting: p.armed_loop, bloom: p.bloom_loop, cool: p.cool_loop, ..theme::Lamp::default() }),
+                        theme::lamp_button(theme::accent(), theme::Lamp { active: p.loopback, armed: p.armed_loop, waiting: p.armed_loop, bloom: p.bloom_loop, cool: p.cool_loop, inset: true, round: theme::RADIUS_SM, ..theme::Lamp::default() }),
                         p.loopback || p.armed_loop,
                     ))
                     .on_press(Message::LoopPress(i)),
@@ -2617,10 +2628,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                     p.loop_note.clone()
                 },
                 scale,
-            ))
-            .width(Length::Fill)
-            .center_x(Length::Fill)
-            .into(),
+            ),
         );
     }
     // The foot row: its control and the narrow switch side by side, the
@@ -2628,9 +2636,9 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let foot_row: Option<Element<'a, Message>> = match (foot, p.can_collapse) {
         (Some(f), true) => Some(
             row![
-                iced::widget::Space::new().width(Length::Fixed(foot_w.max(0.0) * shut)),
                 container(f)
-                    .width(Length::Fixed(foot_w.max(0.0) * keep))
+                    .padding(iced::Padding { left: foot_left, ..iced::Padding::ZERO })
+                    .width(Length::Fixed(foot_left + foot_w.max(0.0)))
                     .height(Length::Fixed(foot_h(scale)))
                     .align_y(iced::Alignment::Center)
                     .clip(true),
@@ -2641,16 +2649,21 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .into(),
         ),
         (None, true) => Some(
-            row![iced::widget::Space::new().width(Length::Fixed(foot_w.max(0.0))), collapse_btn]
+            row![iced::widget::Space::new().width(Length::Fixed(foot_left + foot_w.max(0.0))), collapse_btn]
                 .spacing(SIDE_KEY_GAP)
                 .align_y(iced::Alignment::Center)
                 .into(),
         ),
-        (Some(f), false) => Some(container(f).width(Length::Fixed(foot_w.max(0.0))).into()),
+        (Some(f), false) => Some(
+            container(f)
+                .padding(iced::Padding { left: foot_left, ..iced::Padding::ZERO })
+                .width(Length::Fixed(foot_left + foot_w.max(0.0)))
+                .into(),
+        ),
         (None, false) => None,
     };
 
-    // The output being mixed for carries a short coral mark at its foot
+    // The output being mixed for carries a coral mark at its foot
     // (a live state, so it may use coral), the strip-side twin of the
     // Now Mixing placard. Every output keeps the mark's slot, lit or not,
     // so the row's strips end on one line (the reviewer, 2026-11-05: Main
@@ -2660,7 +2673,7 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         rows = rows.push(
             container(
                 container(iced::widget::Space::new().width(Length::Fill).height(Length::Fixed(3.0 * scale)))
-                    .width(Length::FillPortion(2))
+                    .width(Length::Fill)
                     .style(move |_t: &iced::Theme| container::Style {
                         background: lit.then(|| iced::Background::Color(theme::accent())),
                         border: iced::Border {
@@ -2670,12 +2683,9 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                         ..container::Style::default()
                     }),
             )
-            .padding(iced::Padding {
-                top: theme::SPACE_SM * scale,
-                right: w * scale * 0.2,
-                bottom: 0.0,
-                left: w * scale * 0.2,
-            })
+            // Across the card, from under LOOP's left edge: at 60% of the
+            // card it stood off LOOP's middle (2026-12-24).
+            .padding(iced::Padding { top: theme::SPACE_SM * scale, left: foot_left, ..iced::Padding::ZERO })
             .width(Length::Fill),
         );
     }
