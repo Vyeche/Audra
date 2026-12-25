@@ -7332,6 +7332,16 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
             let on = state.device.outputs().get(i).is_some_and(|o| o.loopback);
             if on {
                 Message::LoopbackChanged(i, false)
+            } else if loop_armed(state, i) && state.loop_armed.is_some_and(|(_, at)| at.elapsed() < crate::widgets::fader::DOUBLE_CLICK) {
+                // A double-click is one press: the key fills the foot of
+                // the card, where a double-click folds a strip, and LOOP
+                // replaces what an input records (Fable, 2026-12-24). It
+                // stays "LOOP?", and goes no further: passed on, it would
+                // take an empty undo step and mark the snapshot changed. The
+                // wait counts from this press, so a third quick one doesn't
+                // confirm either (Opus, 2026-12-24).
+                state.loop_armed = Some((i, Instant::now()));
+                return Task::none();
             } else if loop_armed(state, i) {
                 Message::LoopbackChanged(i, true)
             } else {
@@ -30699,6 +30709,20 @@ mod critique2_tests {
         let _ = update(&mut state, Message::LoopPress(o));
         assert!(!state.device.outputs()[o].loopback, "the first click only arms");
         assert!(loop_armed(&state, o));
+        // A double-click's second press doesn't confirm; it stays armed,
+        // and is no change to the mix.
+        state.snapshot_dirty = false;
+        let steps = state.undo_stack.len();
+        let _ = update(&mut state, Message::LoopPress(o));
+        assert!(!state.snapshot_dirty && state.undo_stack.len() == steps, "nothing changed, nothing to undo");
+        assert!(!state.device.outputs()[o].loopback, "a double-click only arms");
+        // Nor a third quick press: the wait counts from the last one.
+        state.loop_armed = Some((o, Instant::now() - crate::widgets::fader::DOUBLE_CLICK * 3 / 4));
+        let _ = update(&mut state, Message::LoopPress(o));
+        assert!(state.loop_armed.is_some_and(|(_, at)| at.elapsed() < crate::widgets::fader::DOUBLE_CLICK / 2));
+        assert!(loop_armed(&state, o));
+        // A second click of its own does.
+        state.loop_armed = Some((o, Instant::now() - crate::widgets::fader::DOUBLE_CLICK));
         let _ = update(&mut state, Message::LoopPress(o));
         assert!(state.device.outputs()[o].loopback);
         // The input whose recording it replaces says so.

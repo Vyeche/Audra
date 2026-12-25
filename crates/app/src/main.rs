@@ -127,6 +127,9 @@ enum OpenPanel {
     /// The Phones in M/S with their left side inverted and EQ on, their
     /// Settings open: the strip's marks and the placard's note.
     PhonesMs,
+    /// LOOP's three looks side by side, in the simulation only (`loops`):
+    /// lit on ADAT5/6, waiting for its second click on ADAT3/4, off.
+    Loops,
     /// The faders showing FX sends, the Reverb & Echo page open.
     FxFaders,
     /// FX sends on the faders, the Reverb on, Main's return off: the
@@ -387,6 +390,7 @@ fn parse_open(args: &[String]) -> Option<OpenPanel> {
         Some("phones-dyn") => Some(OpenPanel::StripDyn(tuxmix_core::ChannelId::Output(2))),
         Some("main-dyn") => Some(OpenPanel::StripDyn(tuxmix_core::ChannelId::Output(0))),
         Some("phones-ms") => Some(OpenPanel::PhonesMs),
+        Some("loops") => Some(OpenPanel::Loops),
         Some("fx-faders") => Some(OpenPanel::FxFaders),
         Some("fx-unheard") => Some(OpenPanel::FxUnheard),
         Some("fx-held") => Some(OpenPanel::FxHeld),
@@ -498,7 +502,7 @@ fn parse_open(args: &[String]) -> Option<OpenPanel> {
         Some("kb-about") => Some(OpenPanel::KbAbout),
         Some("kb-store") => Some(OpenPanel::KbStore),
         Some(other) => {
-            eprintln!("Unknown --open value {other:?} (use settings|settings-mixer|settings-monitor|settings-look|settings-remote|settings-app|device|about|workspaces|room-eq|eq|input|input-in3|playback|output-eq|phones-eq|phones-ms|fx-faders|output|phones|patch-pulse|path-pulse|collapsed|focus|focus-select|tray-ask|kb-counter|kb-panel|kb-matrix|quick-todo|tricks|tricks-about|mute-fx|fx-save|kb-fx|kb-settings|kb-quick|kb-eq|quick-speakers|milestone|milestone-late|guide-step|guide-done|quick-lively|quick-unlit|fx-heard|masters|kb-page|kb-about|kb-store|sides-apart|talkback-on|pad-off|pad-on|pad-folded|open-mic-seen|take-saved|fx-key|dim-on|mix-phones|input-looped), opening none");
+            eprintln!("Unknown --open value {other:?} (use settings|settings-mixer|settings-monitor|settings-look|settings-remote|settings-app|device|about|workspaces|room-eq|eq|input|input-in3|playback|output-eq|phones-eq|phones-ms|loops|fx-faders|output|phones|patch-pulse|path-pulse|collapsed|focus|focus-select|tray-ask|kb-counter|kb-panel|kb-matrix|quick-todo|tricks|tricks-about|mute-fx|fx-save|kb-fx|kb-settings|kb-quick|kb-eq|quick-speakers|milestone|milestone-late|guide-step|guide-done|quick-lively|quick-unlit|fx-heard|masters|kb-page|kb-about|kb-store|sides-apart|talkback-on|pad-off|pad-on|pad-folded|open-mic-seen|take-saved|fx-key|dim-on|mix-phones|input-looped), opening none");
             None
         }
         None => None,
@@ -700,6 +704,13 @@ fn open_panel(state: &mut app::TuxMix, panel: OpenPanel) {
             let _ = app::update(state, app::Message::SetRecordFx(fx::Unit::Reverb, false));
             let _ = app::update(state, app::Message::SetRecordFx(fx::Unit::Reverb, true));
             state.notice = None;
+        }
+        // A loopback replaces an input's recording: never on the unit.
+        OpenPanel::Loops if !state.device.is_mock() => {}
+        OpenPanel::Loops => {
+            use tuxmix_core::RmeDevice;
+            let _ = state.device.set_loopback(4, true);
+            state.loop_armed = Some((6, std::time::Instant::now()));
         }
         OpenPanel::PhonesMs => {
             use tuxmix_core::RmeDevice;
@@ -1001,6 +1012,8 @@ fn open_panel(state: &mut app::TuxMix, panel: OpenPanel) {
             state.sidebar_tab = None;
             let _ = app::update(state, app::Message::DimToggle);
         }
+        // As `Loops`: never on the unit.
+        OpenPanel::InputLooped if !state.device.is_mock() => {}
         OpenPanel::InputLooped => {
             use tuxmix_core::RmeDevice;
             state.sidebar_tab = None;

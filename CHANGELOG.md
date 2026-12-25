@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.8 — early preview (2026-12-24)
+
+Record your mic with its EQ, hear Reverb and Echo before you use them, and meet Biscuit the puppy.
+
+- **Record with EQ:** what you record can carry the mic's EQ and low cut, as you hear it, or stay clean: your choice, on the Babyface's own panel (click its name at the top right). It needs this release's driver and a restart. While it's on, AutoSet leaves the gain of a mic with EQ alone, as the meter then shows the sound after the EQ.
+- **Hold DIM for Recall:** hold the DIM button on the Babyface for a second and your speakers go to your Recall level. A quick press still dims. This needs the new driver too.
+- **Hear a sample:** with Reverb or Echo on, a small key plays a clap through your effects, so you can judge them without singing (not while you record or the mix is locked).
+- **Biscuit the puppy:** a second built-in helper beside the cat and Bolt the robot (Audra settings → App → Which helper). The cat gets a **Tricks** menu: right-click it.
+- **Tidier strips:** the keys at the foot of every strip ("Phones 3/4", LOOP) are one size and line up. Values sit under their knobs, and small labels are easier to read.
+- **LOOP is harder to switch on by mistake:** a double-click no longer does it. Click once, then again.
+- **Notes you won't miss:** a new note glows gently for a few seconds, or until you've pointed at it.
+- **Scroll marks** line up on the strip they name, and a right-click clears one.
+- **Themes from other people:** the first is **Coffee**, a warm light theme by safoora8877, in [docs/themes](docs/themes). Yours is welcome too.
+- **Let Claude drive Audra** (Audra settings → Remote, off until you switch it on): a Claude session on the same computer can work Audra for you, for testing. It can't raise a fader above 0 dB, and only programs you run can reach it.
+- **Support Audra:** a heart in the top bar opens the GitHub Sponsors page.
+- **Fixed:** the playback strips are no longer squeezed beside the cat, the whole cat takes a click, its pounce rocks again, and `install.sh` replaces an older driver.
+- **For contributors:** a timing test no longer fails on slower computers (thanks to safoora8877 for the report), and the libraries are up to date.
+
 ## 0.1.7 — early preview (2026-12-07)
 
 TotalMix's own preset files open in Audra, a split channel can sit anywhere between your speakers, and Room EQ gets friendlier.
