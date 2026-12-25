@@ -12,7 +12,7 @@ Audra stands on two community projects by ismail-bahloul: the [`snd-usb-babyface
 
 *Quick setup, one press for a podcast, then the Mixer: levels glide and the meters move. Every picture here is Audra's simulated device with a small studio set up.*
 
-**▶ [Watch the one-minute tour on YouTube](https://youtu.be/nV6JZErw7Qc)** · **[Meet the helper cat (42 s)](https://youtu.be/yeYrYbX0C0A)**
+**▶ [Watch the one-minute tour on YouTube](https://youtu.be/nV6JZErw7Qc)** · **[Meet the helper cat (42 s)](https://youtu.be/yeYrYbX0C0A)** · **[10-minute setup guide](https://vyechi.com/2026/11/30/babyface-pro-fs-linux-setup/)**
 
 ## What Audra adds
 
