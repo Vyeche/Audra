@@ -1,5 +1,12 @@
 # Changelog
 
+## Not released yet
+
+- **Hear a sample:** a new press starts the clap again instead of piling claps up, louder each time. It stops when you lock the mix, record or open a mic, and says so when it can't play.
+- **Your own helper figures:** add one again after redrawing a picture and the new picture is used; one with a damaged picture is refused with the reason, and your chosen helper stays. The built-in ones not tried yet stay on offer in Audra settings → App.
+- **Quieter on air:** Audra's own chimes also hold back while Quick setup shows its open mic warning.
+- **Contributors:** safoora8877 is credited in the README for the Coffee theme and a bug report. Thank you!
+
 ## 0.1.8 — early preview (2026-12-24)
 
 Record your mic with its EQ, hear Reverb and Echo before you use them, and meet Biscuit the puppy.

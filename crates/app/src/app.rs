@@ -1410,6 +1410,8 @@ pub enum Message {
     /// figures folder and shown.
     FigureAdd,
     FigureAddPicked(Option<std::path::PathBuf>),
+    /// It was copied in (its folder's name), or why not.
+    FigureAdded(Result<String, String>),
     /// The figures folder in the file manager.
     FiguresOpen,
     /// A strip's gain readout pressed: its Settings panel open with the
@@ -3745,14 +3747,21 @@ fn open_url(url: &str) {
         log::info!("capture run or test: not opening {url}");
         return;
     }
-    if let Err(e) = std::process::Command::new("xdg-open")
+    match std::process::Command::new("xdg-open")
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
     {
-        log::warn!("Could not open {url}: {e}");
+        // Waited for on a thread of its own: unwaited, every press left a
+        // finished process behind until Audra closed.
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => log::warn!("Could not open {url}: {e}"),
     }
 }
 
@@ -4636,9 +4645,12 @@ pub(crate) fn sync_fx_loop(state: &mut TuxMix) {
 }
 
 /// On air (`sounds::on_air`): Rec recording, an app recording from
-/// Voice, or a mic open into speakers that are up.
+/// Voice, or a mic open into speakers that are up. The mics themselves,
+/// not the placard's warning (`open_mic_shown`): that steps aside for the
+/// mic Quick's own step names, and for 4 s after a mic is taken out, with
+/// a mic still open (Opus's review, 2026-12-27).
 pub(crate) fn on_air(state: &TuxMix) -> bool {
-    state.recorder.is_some() || state.dyn_heard == Some(true) || crate::sidebar::open_mic_shown(state).is_some()
+    state.recorder.is_some() || state.dyn_heard == Some(true) || !crate::sidebar::open_mic_candidates(state).is_empty()
 }
 
 /// Clears every arm whose wait has run out (48V?, LOOP?, a reset, a
@@ -6843,6 +6855,7 @@ pub(crate) fn is_undoable(message: &Message) -> bool {
             | Message::SetHelperFigure(_)
             | Message::FigureAdd
             | Message::FigureAddPicked(_)
+            | Message::FigureAdded(_)
             | Message::FiguresOpen
             | Message::FiguresGuide
             | Message::FigureTryExample(_)
@@ -7764,6 +7777,10 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             crate::sounds::set_quiet(state.ui_locked);
             // On air, the win notes and the clip tick hold back.
             crate::sounds::set_on_air(on_air(state));
+            // The sample's player failed after its press said "Playing".
+            if crate::sounds::take_preview_failed() {
+                state.notice = Some((crate::fx::NO_SAMPLE.to_string(), Instant::now()));
+            }
             // Rewards for real firsts (`celebrate`).
             crate::quick::watch(state);
             crate::quick::sweep_open_mics(state);
@@ -9531,7 +9548,16 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             );
         }
         Message::FigureAddPicked(None) => {}
-        Message::FigureAddPicked(Some(from)) => figure_added(state, crate::figure::add(&from)),
+        // Its pictures are read and decoded: on a thread of its own, so the
+        // window and the level glides never wait for it.
+        Message::FigureAddPicked(Some(from)) => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::figure::add(&from));
+            });
+            return Task::perform(async move { rx.await.unwrap_or_else(|_| Err("reading it didn't finish".to_string())) }, Message::FigureAdded);
+        }
+        Message::FigureAdded(added) => figure_added(state, added),
         Message::FigureTryExample(which) => figure_added(state, crate::figure::add_example(which)),
         Message::FiguresOpen => {
             if let Some(dir) = crate::figure::dir() {
@@ -14961,6 +14987,7 @@ fn cat_kind_row(state: &TuxMix, scale: f32) -> Element<'static, Message> {
     ]
     .spacing(theme::SPACE_SM * scale)
     .align_y(iced::Alignment::Center)
+    .padding([0.0, (theme::SPACE_SM + 2.0) * scale])
     .into()
 }
 
@@ -15000,7 +15027,7 @@ fn app_page_opened(state: &mut TuxMix) {
 fn figure_added(state: &mut TuxMix, added: Result<String, String>) {
     match added {
         Ok(id) => {
-            state.helper_figure = Some(id);
+            let before = state.helper_figure.replace(id.clone());
             find_figures(state);
             state.prefs_dirty = true;
             if let Some(f) = state.figure.clone() {
@@ -15011,14 +15038,31 @@ fn figure_added(state: &mut TuxMix, added: Result<String, String>) {
                 }
                 return;
             }
-            state.helper_figure = None;
-            state.notice = Some(("That figure can't be shown: Audra settings \u{2192} App says why.".to_string(), Instant::now()));
+            // Not shown after all: why, and the helper chosen before stays
+            // (it was dropped for the cat).
+            let why = state.figures_found.iter().find(|(i, _)| *i == id).and_then(|(_, f)| f.clone().err());
+            state.helper_figure = before;
+            find_figures(state);
+            state.notice = Some((format!("That figure can't be shown: {}", why.unwrap_or_else(|| "its folder is gone".into())), Instant::now()));
         }
         Err(why) => state.notice = Some((format!("That figure can't be added: {why}"), Instant::now())),
     }
     if state.ui_sounds {
         crate::sounds::play(crate::sounds::Sound::Nope, state.ui_sound_db);
     }
+}
+
+/// A key for each built-in figure not added yet.
+fn try_keys(state: &TuxMix, scale: f32) -> iced::widget::Row<'static, Message> {
+    let mut keys = row![].spacing(theme::SPACE_SM * scale);
+    for ex in crate::figure::Example::ALL.into_iter().filter(|ex| !ex.added(&state.figures_found)) {
+        let label = match ex {
+            crate::figure::Example::Bolt => "Try Bolt the robot",
+            crate::figure::Example::Biscuit => "Try Biscuit the puppy",
+        };
+        keys = keys.push(verb_key(label, Message::FigureTryExample(ex), scale));
+    }
+    keys
 }
 
 /// "Which helper": the cat or a figure people made (`docs/custom-figures.md`),
@@ -15030,14 +15074,10 @@ fn figure_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     if state.figures_found.is_empty() {
         // Something to try at once: Bolt, built in (Fable's review: the
         // words led with "figure.json" and gave nothing to try).
-        let keys = row![
-            verb_key("Try Bolt the robot", Message::FigureTryExample(crate::figure::Example::Bolt), scale),
-            verb_key("Try Biscuit the puppy", Message::FigureTryExample(crate::figure::Example::Biscuit), scale),
-            verb_key("Add a figure\u{2026}", Message::FigureAdd, scale),
-            verb_key("How to make one", Message::FiguresGuide, scale),
-        ]
-        .spacing(theme::SPACE_SM * scale)
-        .wrap();
+        let keys = try_keys(state, scale)
+            .push(verb_key("Add a figure\u{2026}", Message::FigureAdd, scale))
+            .push(verb_key("How to make one", Message::FiguresGuide, scale))
+            .wrap();
         return column![
             text("Not just a cat: the helper can be a robot, a dog, anything you draw.").size(theme::TEXT_SM * scale).color(theme::text_sec()),
             keys,
@@ -15046,13 +15086,13 @@ fn figure_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
         .padding([0.0, (theme::SPACE_SM + 2.0) * scale])
         .into();
     }
-    let keys = row![
-        verb_key("Add a figure\u{2026}", Message::FigureAdd, scale),
-        verb_key("Open folder", Message::FiguresOpen, scale),
-        verb_key("How to make one", Message::FiguresGuide, scale),
-    ]
-    .spacing(theme::SPACE_SM * scale)
-    .wrap();
+    // A built-in one not added yet is still offered, as in the helper's own
+    // menu: with Bolt tried, Biscuit was nowhere on this page.
+    let keys = try_keys(state, scale)
+        .push(verb_key("Add a figure\u{2026}", Message::FigureAdd, scale))
+        .push(verb_key("Open folder", Message::FiguresOpen, scale))
+        .push(verb_key("How to make one", Message::FiguresGuide, scale))
+        .wrap();
     // Lit as drawn: the cat while a chosen figure can't be shown.
     let mut cells: Vec<(&str, bool, Option<Message>)> = vec![("The cat", state.figure.is_none(), Some(Message::SetHelperFigure(None)))];
     for (id, f) in &state.figures_found {
@@ -15062,11 +15102,14 @@ fn figure_row(state: &TuxMix, scale: f32) -> Element<'_, Message> {
     }
     let mut col = column![row![
         text("Which helper").size(theme::TEXT_SM * scale).color(theme::text_sec()).width(Length::Shrink),
-        container(sidebar::segmented(&cells, scale)).width(Length::Fill),
+        // Three to a line, so the names stay readable with many figures.
+        container(sidebar::segmented_lines(&cells, 3, scale)).width(Length::Fill),
     ]
     .spacing(theme::SPACE_SM * scale)
     .align_y(iced::Alignment::Center)]
-    .spacing(theme::SPACE_TIGHT * scale);
+    .spacing(theme::SPACE_TIGHT * scale)
+    // In line with the switches' names over and under it.
+    .padding([0.0, (theme::SPACE_SM + 2.0) * scale]);
     // Credit where it's due: who drew the figure shown, and its licence.
     if let Some(fig) = state.figure.as_ref().filter(|f| !f.author.trim().is_empty()) {
         let licence = if fig.license.trim().is_empty() { String::new() } else { format!(" ({})", fig.license.trim()) };
@@ -26983,6 +27026,27 @@ mod free_routing_tests {
         assert!(!super::open_mic_quiet(&state, cid, pair), "back: amber again");
     }
 
+    /// The warning steps aside in Quick (its own step says it) and just
+    /// after a mic is taken out; the mic is still open, so still on air.
+    #[test]
+    fn an_open_mic_is_on_air_with_its_warning_hidden_too() {
+        let mut state = new(true, None, None);
+        let (i, cid) = (0usize, ChannelId::Input(0));
+        let pair = state.control_room.assign.main;
+        let _ = update(&mut state, Message::Gain(i, 30));
+        let _ = update(&mut state, Message::Phantom(0, true));
+        let _ = state.device.set_volume(cid, pair, 0.7);
+        let out = if state.device.outputs_one_per_pair() { pair } else { pair * 2 };
+        let _ = state.device.set_volume(ChannelId::Output(out), 0, 0.8);
+        assert!(!on_air(&state), "not picking anything up: not open");
+        state.open_mic_heard.insert(cid, Instant::now());
+        state.quick_channel = cid;
+        let _ = update(&mut state, Message::QuickListen(pair));
+        state.view = View::Quick;
+        assert!(crate::sidebar::open_mic_shown(&state).is_none(), "Quick's own step says it");
+        assert!(on_air(&state));
+    }
+
     #[test]
     fn the_open_mic_line_goes_quiet_once_seen_until_the_mic_gets_hotter() {
         // The owner's pick after critique #43.
@@ -30393,6 +30457,19 @@ mod findability_tests {
         // Quick's destination list and the Matrix footer use the same name.
         let phones = *state.control_room.assign.phones_pairs().first().expect("a phones pair");
         assert!(crate::sidebar::mix_name(&state, phones).starts_with("Phones"));
+    }
+
+    /// A figure that can't be shown after all leaves the one chosen before
+    /// (it was dropped for the cat), and says why.
+    #[test]
+    fn a_figure_that_fails_keeps_the_helper_chosen_before() {
+        let mut state = new(true, None, None);
+        state.helper_figure = Some("mine".into());
+        figure_added(&mut state, Ok("gone".into()));
+        assert_eq!(state.helper_figure.as_deref(), Some("mine"));
+        assert!(state.notice.as_ref().unwrap().0.starts_with("That figure can't be shown: "));
+        figure_added(&mut state, Err("no".into()));
+        assert_eq!(state.helper_figure.as_deref(), Some("mine"));
     }
 
     #[test]

@@ -2846,8 +2846,7 @@ fn menu_layer<'a>(state: &TuxMix, cat: Rectangle) -> Element<'a, Message> {
             }
             // The built-in ones not added yet, one press each.
             for ex in crate::figure::Example::ALL {
-                let added = state.figures_found.iter().any(|(id, f)| f.is_ok() && (id == ex.folder() || id.strip_prefix(ex.folder()).is_some_and(|r| r.starts_with('-'))));
-                if !added {
+                if !ex.added(&state.figures_found) {
                     col = col.push(pick(ex.label().into(), false, Message::FigureTryExample(ex)));
                 }
             }

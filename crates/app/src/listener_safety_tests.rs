@@ -1631,7 +1631,7 @@ fn the_reverb_sample_is_quiet_and_rings_after_its_plain_clap() {
     assert!(rms(0.35, 0.6) < 1e-4, "the plain clap ends: {}", rms(0.35, 0.6));
     assert!(rms(1.5, 1.8) > 10.0 * rms(0.35, 0.6).max(1e-6), "the reverb rings: {}", rms(1.5, 1.8));
     // And nothing reaches the speakers from a test.
-    crate::sounds::play_fx_preview(s, 0.0);
+    assert!(crate::sounds::play_fx_preview(&state.fx, 0.0));
 }
 
 /// Writes the Reverb sample to target/ideas/fx-sample.wav for measuring

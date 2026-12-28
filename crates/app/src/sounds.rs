@@ -1356,52 +1356,116 @@ pub const PREVIEW_PEAK_DB: f32 = -12.0;
 /// How long the effects ring after the clap in the sample, in seconds.
 pub const PREVIEW_TAIL_S: f32 = 2.6;
 
+/// Which sample is the one to hear: a new press takes over from the last,
+/// so quick presses never pile claps on each other, louder each time.
+static PREVIEW_TURN: AtomicU64 = AtomicU64::new(0);
+
+/// The player couldn't start or ended with an error, after the press said
+/// it plays: read once, on the tick, to say so.
+static PREVIEW_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub fn take_preview_failed() -> bool {
+    PREVIEW_FAILED.swap(false, Ordering::Relaxed)
+}
+
 /// Plays `fx_preview`'s sample once, quietly, through the computer's
-/// output, under the same rules as every UI sound: never from a test or a
-/// capture run, not when sounds are unavailable or Audra is quiet on air.
-pub fn play_fx_preview(samples: Vec<f32>, volume_db: f32) {
+/// output: never from a test or a capture run, and cut short when Audra is
+/// locked or goes on air while it rings. False when nothing here can play
+/// it. Rendered on its own thread, so the mixer never waits for it.
+pub fn play_fx_preview(settings: &crate::fx_loop::FxSettings, volume_db: f32) -> bool {
     if cfg!(test) || crate::app::CAPTURE_RUN.load(Ordering::Relaxed) {
-        return;
+        return true;
     }
-    if UNAVAILABLE.load(Ordering::Relaxed) || QUIET.load(Ordering::Relaxed) || ON_AIR.load(Ordering::Relaxed) {
-        return;
+    if UNAVAILABLE.load(Ordering::Relaxed) {
+        return false;
     }
     let gain = 10f32.powf(volume_db.clamp(VOLUME_RANGE.0, VOLUME_RANGE.1) / 20.0);
-    let bytes: Vec<u8> = samples.into_iter().flat_map(|s| (s * gain).to_le_bytes()).collect();
+    let settings = *settings;
+    let turn = PREVIEW_TURN.fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::spawn(move || {
-        let child = Command::new("pw-play")
-            .args([
-                "--raw",
-                "--format=f32",
-                "--rate=48000",
-                "--channels=2",
-                "--latency=40ms",
-                "--media-role=Notification",
-                "-P",
-                "{ node.name = audra-fx-sample node.description = \"Audra Reverb sample\" }",
-                "-",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Ok(mut child) = child {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(&bytes);
+        let stop = || PREVIEW_TURN.load(Ordering::Relaxed) != turn || QUIET.load(Ordering::Relaxed) || ON_AIR.load(Ordering::Relaxed);
+        let bytes: Vec<u8> = fx_preview(&settings).into_iter().flat_map(|s| (s * gain).to_le_bytes()).collect();
+        if stop() {
+            return;
+        }
+        let mut player = Command::new("pw-play");
+        player.args([
+            "--raw",
+            "--format=f32",
+            "--rate=48000",
+            "--channels=2",
+            "--latency=40ms",
+            "--media-role=Notification",
+            "-P",
+            "{ node.name = audra-fx-sample node.description = \"Audra Reverb sample\" }",
+            "-",
+        ]);
+        // About 3.5 s of sound; a player still going after 8 s is stuck.
+        match play_until(player, bytes, stop, std::time::Duration::from_secs(8)) {
+            Ok(true) => {}
+            Ok(false) => {
+                log::warn!("The effects' sample didn't play: pw-play ended with an error");
+                PREVIEW_FAILED.store(true, Ordering::Relaxed);
             }
-            // About 3.5 s of sound; a player still going after 8 s is stuck.
-            let started = std::time::Instant::now();
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    _ if started.elapsed() > std::time::Duration::from_secs(8) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                    _ => std::thread::sleep(std::time::Duration::from_millis(50)),
-                }
+            Err(e) => {
+                log::warn!("The effects' sample can't play: pw-play: {e}");
+                UNAVAILABLE.store(true, Ordering::Relaxed);
+                PREVIEW_FAILED.store(true, Ordering::Relaxed);
             }
         }
     });
+    true
+}
+
+/// Runs `player` with `bytes` on its input until it ends, `stop` says so
+/// or `most` has passed; false when it ended by itself with an error, an
+/// error when it can't start. Fed from a
+/// thread of its own: the write lasts about as long as the sound, and the
+/// sound has to be stoppable all the while (stopped, the pipe breaks and
+/// that thread ends).
+fn play_until(mut player: Command, bytes: Vec<u8>, stop: impl Fn() -> bool, most: std::time::Duration) -> std::io::Result<bool> {
+    let mut child = player.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
+    }
+    let started = std::time::Instant::now();
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Ok(status.success());
+        }
+        if stop() || started.elapsed() > most {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A player that never reads its input (`sleep`) is still stopped at
+    /// once, by a new press or the lock, and by the time limit.
+    #[test]
+    fn a_playing_sample_can_be_stopped() {
+        let stuck = || {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let bytes = vec![0u8; 1_400_000];
+        let at = Instant::now();
+        play_until(stuck(), bytes.clone(), || at.elapsed() > Duration::from_millis(100), Duration::from_secs(20)).unwrap();
+        assert!(at.elapsed() < Duration::from_secs(5), "stopped when told: {:?}", at.elapsed());
+        let at = Instant::now();
+        play_until(stuck(), bytes, || false, Duration::from_millis(100)).unwrap();
+        assert!(at.elapsed() < Duration::from_secs(5), "stopped at its limit: {:?}", at.elapsed());
+        assert!(!play_until(Command::new("false"), Vec::new(), || false, Duration::from_secs(5)).unwrap(), "ended with an error");
+        assert!(play_until(Command::new("no-such-player-audra"), Vec::new(), || false, Duration::from_secs(1)).is_err());
+    }
 }

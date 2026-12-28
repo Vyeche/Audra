@@ -1,6 +1,6 @@
 # Audra
 
-[![License](https://img.shields.io/github/license/Vyeche/Audra)](LICENSE) [![checks](https://github.com/Vyeche/Audra/actions/workflows/gauntlet.yml/badge.svg?branch=main)](https://github.com/Vyeche/Audra/actions/workflows/gauntlet.yml) [![CodeQL](https://github.com/Vyeche/Audra/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Vyeche/Audra/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Vyeche/Audra/badge)](https://scorecard.dev/viewer/?uri=github.com/Vyeche/Audra) [![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![security scan: gitleaks · semgrep · trivy](https://img.shields.io/badge/security%20scan-gitleaks%20%C2%B7%20semgrep%20%C2%B7%20trivy-2da44e)](SECURITY.md#how-the-code-is-checked) [![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/Vyeche/Audra?utm_source=oss&utm_medium=github&utm_campaign=Vyeche%2FAudra&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)](https://coderabbit.ai) [![release](https://img.shields.io/github/v/release/Vyeche/Audra?include_prereleases&sort=semver)](https://github.com/Vyeche/Audra/releases) [![Sponsor](https://img.shields.io/github/sponsors/Vyeche?label=Sponsor&logo=GitHub)](https://github.com/sponsors/Vyeche)
+[![release](https://img.shields.io/github/v/release/Vyeche/Audra?include_prereleases&sort=semver)](https://github.com/Vyeche/Audra/releases) [![License](https://img.shields.io/github/license/Vyeche/Audra)](LICENSE) [![checks](https://github.com/Vyeche/Audra/actions/workflows/gauntlet.yml/badge.svg?branch=main)](https://github.com/Vyeche/Audra/actions/workflows/gauntlet.yml) [![CodeQL](https://github.com/Vyeche/Audra/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Vyeche/Audra/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Vyeche/Audra/badge)](https://scorecard.dev/viewer/?uri=github.com/Vyeche/Audra) [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md) [![Sponsor](https://img.shields.io/github/sponsors/Vyeche?label=Sponsor&logo=GitHub)](https://github.com/sponsors/Vyeche) [![dependencies: Renovate](https://img.shields.io/badge/dependencies-Renovate-1f6feb)](renovate.json) [![security scan: gitleaks · semgrep · trivy](https://img.shields.io/badge/security%20scan-gitleaks%20%C2%B7%20semgrep%20%C2%B7%20trivy-2da44e)](SECURITY.md#how-the-code-is-checked) [![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/Vyeche/Audra?utm_source=oss&utm_medium=github&utm_campaign=Vyeche%2FAudra&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)](https://coderabbit.ai)
 
 **A friendly mixer for the RME Babyface Pro FS on Linux.** Audra walks you through setting up your mic and headphones, sets up a podcast, a call, a recording or a stream in one press, and looks after your ears and speakers while you learn: it never puts an open mic in the speakers by itself, levels glide instead of jumping, and 48V waits for your own press. Underneath is the full mixer the unit is known for, working the way the Windows mixer does (input, playback and output rows, a submix for every output, a Control Room and a routing matrix), in a look of its own. It runs with the unit in its regular USB mode (PC mode, `2a39:3fc0`).
 
@@ -364,6 +364,19 @@ Audra is free and GPL licensed, and it will stay that way. If it earns its keep 
 Thank you to everyone who helps Audra along, with code, docs, testing on a real Babyface or a good report.
 
 <!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
+<!-- prettier-ignore-start -->
+<!-- markdownlint-disable -->
+<table>
+  <tbody>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/safoora8877"><img src="https://avatars.githubusercontent.com/u/176678497?v=4&s=64" width="64px;" alt="safoora8877"/><br /><sub><b>safoora8877</b></sub></a><br /><a href="#design-safoora8877" title="Design">🎨</a> <a href="https://github.com/Vyeche/Audra/issues?q=author%3Asafoora8877" title="Bug reports">🐛</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- markdownlint-restore -->
+<!-- prettier-ignore-end -->
+
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
 ## Repo layout and licenses
