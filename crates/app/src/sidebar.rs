@@ -3142,17 +3142,31 @@ fn segmented_row<'a>(
 /// An N-way segmented switch in the shared track: `(label, lit, message)`
 /// per cell, `None` leaving a cell inert.
 pub(crate) fn segmented<'a>(cells: &[(&'a str, bool, Option<Message>)], scale: f32) -> Element<'a, Message> {
-    let mut r = row![].spacing(theme::SPACE_HAIRLINE * scale);
-    for (label, lit, msg) in cells {
-        r = r.push(
-            button(text(*label).size(theme::TEXT_SM * scale).center())
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                .width(Length::Fill)
-                .style(theme::segment_cell(*lit))
-                .on_press_maybe(msg.clone()),
-        );
+    segmented_lines(cells, cells.len(), scale)
+}
+
+/// `segmented`, at most `per_line` cells to a line, all in the one track;
+/// the last line keeps the others' cell width.
+pub(crate) fn segmented_lines<'a>(cells: &[(&'a str, bool, Option<Message>)], per_line: usize, scale: f32) -> Element<'a, Message> {
+    let mut lines = column![].spacing(theme::SPACE_HAIRLINE * scale);
+    let width = per_line.clamp(1, cells.len().max(1));
+    for line in cells.chunks(width) {
+        let mut r = row![].spacing(theme::SPACE_HAIRLINE * scale).align_y(iced::Alignment::Center);
+        for (label, lit, msg) in line {
+            r = r.push(
+                button(text(*label).size(theme::TEXT_SM * scale).center())
+                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+                    .width(Length::Fill)
+                    .style(theme::segment_cell(*lit))
+                    .on_press_maybe(msg.clone()),
+            );
+        }
+        for _ in line.len()..width {
+            r = r.push(iced::widget::Space::new().width(Length::Fill));
+        }
+        lines = lines.push(r);
     }
-    container(r)
+    container(lines)
         .padding(theme::SPACE_TIGHT * scale)
         .width(Length::Fill)
         .style(theme::segment_track)

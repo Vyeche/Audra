@@ -193,6 +193,21 @@ impl Example {
             Example::Biscuit => "Biscuit the puppy",
         }
     }
+
+    /// Its own name, in its figure.json.
+    fn name(self) -> &'static str {
+        match self {
+            Example::Bolt => "Bolt",
+            Example::Biscuit => "Biscuit",
+        }
+    }
+
+    /// Whether it's among the figures `found` already and usable: then a
+    /// menu needn't offer it. By its name, whatever its folder is called (a
+    /// "bolt-cutter" of someone's own hid Bolt; both reviews, 2026-12-27).
+    pub fn added(self, found: &[(String, Result<String, String>)]) -> bool {
+        found.iter().any(|(_, f)| f.as_deref() == Ok(self.name()))
+    }
 }
 
 /// Puts a built-in figure in the figures folder (once: an existing copy is
@@ -203,8 +218,7 @@ pub fn add_example(which: Example) -> Result<String, String> {
 
 fn add_example_to(root: &Path, which: Example) -> Result<String, String> {
     let files = which.files();
-    let json = std::str::from_utf8(files[0].1).map_err(|_| "the example is damaged")?;
-    if let Some(id) = same_figure(root, json) {
+    if let Some(id) = same_figure(root, files) {
         return Ok(id);
     }
     let id = free_name(root, which.folder())?;
@@ -223,11 +237,17 @@ fn add_example_to(root: &Path, which: Example) -> Result<String, String> {
     Ok(id)
 }
 
-/// A folder in `root` whose figure.json is `json` exactly: the same figure
-/// added before (adding it again picks that one, not a second "Bolt").
-fn same_figure(root: &Path, json: &str) -> Option<String> {
+/// A folder in `root` holding exactly these files (figure.json first, then
+/// the pictures it names): the same figure added before, so adding it again
+/// picks that one, not a second "Bolt". The pictures count too: with
+/// figure.json alone compared, one redrawn was quietly left out, and a copy
+/// missing a picture was picked again instead of a whole one.
+fn same_figure<N: AsRef<str>, B: AsRef<[u8]>>(root: &Path, files: &[(N, B)]) -> Option<String> {
     std::fs::read_dir(root).ok()?.filter_map(Result::ok).find_map(|e| {
-        let same = read_capped(&e.path().join("figure.json"), MAX_JSON).ok().is_some_and(|b| b == json.as_bytes());
+        let same = files.iter().all(|(name, bytes)| {
+            let bytes = bytes.as_ref();
+            read_capped(&e.path().join(name.as_ref()), bytes.len() as u64).is_ok_and(|b| b == bytes)
+        });
         same.then(|| e.file_name().to_str().map(str::to_string)).flatten()
     })
 }
@@ -237,24 +257,34 @@ fn free_name(root: &Path, base: &str) -> Result<String, String> {
     (1..1000).map(|n| if n == 1 { base.to_string() } else { format!("{base}-{n}") }).find(|id| !root.join(id).exists()).ok_or_else(|| "too many figures of that name".to_string())
 }
 
-/// Copies the figure in `from` into its own folder in `root`: checked
-/// first, and only its figure.json and the pictures it names (nothing
+/// Copies the figure in `from` into its own folder in `root`: loaded
+/// first, its pictures decoded (a damaged one is refused here, with the
+/// reason, not after it's copied), and only its figure.json and the pictures it names (nothing
 /// else in the folder comes along). Its folder's name, from the picked
 /// folder's (a new one beside a figure of the same name). A folder
 /// already in `root` is used where it is, and one added before is picked
 /// again rather than copied twice.
 fn add_to(from: &Path, root: &Path) -> Result<String, String> {
-    check(from)?;
+    load(from)?;
     if let (Ok(a), Ok(b)) = (from.parent().unwrap_or(from).canonicalize(), root.canonicalize()) {
         if a == b {
             return from.file_name().and_then(|n| n.to_str()).map(str::to_string).ok_or_else(|| "that folder's name isn't readable".to_string());
         }
     }
     let json = String::from_utf8(read_capped(&from.join("figure.json"), MAX_JSON)?).map_err(|_| "figure.json isn't text".to_string())?;
-    if let Some(id) = same_figure(root, &json) {
+    let m: Manifest = serde_json::from_str(&json).map_err(|e| format!("figure.json isn't readable: {e}"))?;
+    let mut names: Vec<&String> = m.poses.values().flatten().collect();
+    names.sort();
+    names.dedup();
+    // Read as `check` read it (a regular file, within the limit), never a
+    // device or a pipe behind a link.
+    let mut files = vec![("figure.json", json.into_bytes())];
+    for name in names {
+        files.push((name, read_capped(&from.join(name), MAX_BYTES)?));
+    }
+    if let Some(id) = same_figure(root, &files) {
         return Ok(id);
     }
-    let m: Manifest = serde_json::from_str(&json).map_err(|e| format!("figure.json isn't readable: {e}"))?;
     let picked = from.file_name().and_then(|n| n.to_str()).unwrap_or(&m.name);
     let mut base: String = picked.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect();
     base = base.trim_matches('-').to_string();
@@ -263,16 +293,10 @@ fn add_to(from: &Path, root: &Path) -> Result<String, String> {
     }
     let id = free_name(root, &base)?;
     let to = root.join(&id);
-    let mut files: Vec<&String> = m.poses.values().flatten().collect();
-    files.sort();
-    files.dedup();
-    let copy = || -> Result<(), String> {
-        std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
-        std::fs::write(to.join("figure.json"), &json).map_err(|e| e.to_string())?;
-        for file in &files {
-            // Read as `check` read it (a regular file, within the limit),
-            // never a device or a pipe behind a link.
-            std::fs::write(to.join(file), read_capped(&from.join(file), MAX_BYTES)?).map_err(|e| e.to_string())?;
+    let copy = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&to)?;
+        for (name, bytes) in &files {
+            std::fs::write(to.join(name), bytes)?;
         }
         Ok(())
     };
@@ -513,6 +537,49 @@ pub mod tests {
         assert_eq!(add_example_to(&root, Example::Biscuit).as_deref(), Ok("biscuit"));
         assert_eq!(load(&root.join("biscuit")).map(|f| f.name).as_deref(), Ok("Biscuit"));
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+    }
+
+    const DOT: &str = r#"{"name":"Dot","feet":[8,16],"poses":{"sit":["sit.png"]}}"#;
+
+    /// The same figure is added once, but one with a redrawn picture comes
+    /// in beside it, and a copy missing a picture isn't picked again.
+    #[test]
+    fn a_figure_with_a_redrawn_picture_is_added_again() {
+        let (from, root) = (folder("redrawn-src"), folder("redrawn-root"));
+        std::fs::write(from.join("figure.json"), DOT).unwrap();
+        std::fs::write(from.join("sit.png"), png_bytes(16, 16)).unwrap();
+        assert_eq!(add_to(&from, &root).as_deref(), Ok("redrawn-src"));
+        assert_eq!(add_to(&from, &root).as_deref(), Ok("redrawn-src"), "unchanged: the same one");
+        std::fs::write(from.join("sit.png"), png_bytes(20, 20)).unwrap();
+        assert_eq!(add_to(&from, &root).as_deref(), Ok("redrawn-src-2"));
+        assert_eq!(add_example_to(&root, Example::Biscuit).as_deref(), Ok("biscuit"));
+        std::fs::remove_file(root.join("biscuit/sit-1.png")).unwrap();
+        assert_eq!(add_example_to(&root, Example::Biscuit).as_deref(), Ok("biscuit-2"));
+        assert!(load(&root.join("biscuit-2")).is_ok());
+    }
+
+    /// A picture whose header is whole but whose data isn't is refused
+    /// before anything is copied.
+    #[test]
+    fn a_figure_with_a_damaged_picture_is_not_added() {
+        let (from, root) = (folder("damaged-src"), folder("damaged-root"));
+        std::fs::write(from.join("figure.json"), DOT).unwrap();
+        std::fs::write(from.join("sit.png"), &png_bytes(16, 16)[..45]).unwrap();
+        assert!(add_to(&from, &root).is_err());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_built_in_figure_is_offered_until_a_usable_copy_is_there() {
+        let found = |id: &str, f: Result<&str, &str>| vec![(id.to_string(), f.map(str::to_string).map_err(str::to_string))];
+        assert!(!Example::Biscuit.added(&[]));
+        assert!(Example::Biscuit.added(&found("biscuit", Ok("Biscuit"))) && Example::Biscuit.added(&found("dog", Ok("Biscuit"))));
+        assert!(!Example::Biscuit.added(&found("biscuit", Err("broken"))), "a broken copy: still offered");
+        assert!(!Example::Bolt.added(&found("bolt-cutter", Ok("Cutter"))), "someone's own in a folder like it");
+        for ex in Example::ALL {
+            let json: serde_json::Value = serde_json::from_slice(ex.files()[0].1).unwrap();
+            assert_eq!(json["name"], ex.name());
+        }
     }
 
     #[test]

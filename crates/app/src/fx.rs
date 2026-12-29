@@ -297,8 +297,8 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 _ => "",
             };
             // The sample's key only where the page shows it (critique #110 A:
-            // the Kept state has none).
-            let sample = if moved { "" } else { " Hear a sample now plays a clap through them;" };
+            // the Kept state has none), and never on air, where it holds.
+            let sample = if moved || crate::app::on_air(state) { "" } else { " Hear a sample now plays a clap through them;" };
             // Nothing raised, only the speakers taken out: not "Made it
             // heard" (critique #111 Fable A P3-2: it was heard already).
             if speakers_down && !send_raised && to_db.is_none() {
@@ -353,8 +353,16 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
         // locked (on air).
         Message::FxPreview => {
             if !state.ui_locked {
-                crate::sounds::play_fx_preview(crate::sounds::fx_preview(&state.fx), state.ui_sound_db);
-                state.notice = Some(("Playing a clap as it is, then through the effects as they are set.".to_string(), std::time::Instant::now()));
+                // What happened, not what was asked: it said "Playing" over
+                // silence too.
+                let line = if crate::app::on_air(state) {
+                    "Not while a mic is open or recording: the sample would be heard there."
+                } else if crate::sounds::play_fx_preview(&state.fx, state.ui_sound_db) {
+                    "Playing a clap as it is, then through the effects as they are set."
+                } else {
+                    NO_SAMPLE
+                };
+                state.notice = Some((line.to_string(), std::time::Instant::now()));
             }
         }
         Message::FxAudition => {
@@ -1710,6 +1718,9 @@ fn fx_snapshot(state: &TuxMix) -> Option<u8> {
         .map(|i| i as u8 + 1)
 }
 
+/// What a press on the sample says when nothing here can play it.
+pub(crate) const NO_SAMPLE: &str = "The sample couldn't play: pw-play, part of PipeWire, is missing or stopped with an error.";
+
 /// The page's key, for the tests: its label and its press.
 #[cfg(test)]
 pub(crate) fn page_key_for_tests(state: &TuxMix) -> Option<(&'static str, Message)> {
@@ -2751,6 +2762,20 @@ mod tests {
         crate::app::settle_glides(&mut state);
         assert!(matches!(page_key_for_tests(&state), Some(("Hear a sample", Message::FxPreview))));
         assert!(sample_key(&state).is_none(), "not twice");
+    }
+
+    #[test]
+    fn the_sample_says_it_plays_only_when_it_does() {
+        let mut state = new(true, None, None);
+        state.fx.reverb_on = true;
+        let _ = update(&mut state, Message::FxPreview);
+        assert!(state.notice.take().unwrap().0.starts_with("Playing a clap"));
+        state.dyn_heard = Some(true);
+        let _ = update(&mut state, Message::FxPreview);
+        assert!(state.notice.take().unwrap().0.starts_with("Not while"), "on air it is held, and says so");
+        state.ui_locked = true;
+        let _ = update(&mut state, Message::FxPreview);
+        assert!(state.notice.is_none(), "locked: nothing at all");
     }
 
     #[test]

@@ -12,5 +12,16 @@
       "description": "Mentoring"
     }
   },
-  "contributors": []
+  "contributors": [
+    {
+      "login": "safoora8877",
+      "name": "safoora8877",
+      "avatar_url": "https://avatars.githubusercontent.com/u/176678497?v=4",
+      "profile": "https://github.com/safoora8877",
+      "contributions": [
+        "design",
+        "bug"
+      ]
+    }
+  ]
 }
