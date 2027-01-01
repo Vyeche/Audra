@@ -183,13 +183,11 @@ fn open_mics(state: &TuxMix) -> Vec<(ChannelId, usize)> {
     found
 }
 
-/// On the tick: "AN1 is out of Main" said no more once it isn't (Undo put
-/// it back). A mic kept in the speakers on purpose stays kept, between
-/// starts too, until Audra settings → App warns again (the owner's
-/// choice, critique #7).
-pub fn sweep_open_mics(state: &mut TuxMix) {
-    // Which open mics are picking up sound now (critique #14: the warning
-    // shows only when it can howl).
+/// Which open mics are picking up sound now (critique #14: the warning
+/// shows only when it can howl). On the tick before `sounds::set_on_air`:
+/// marked after it, the clip tick and the win notes still played on the
+/// tick a quiet open mic first got loud (Fable's review, 2027-01-01).
+pub fn mark_heard(state: &mut TuxMix) {
     let now = std::time::Instant::now();
     for (cid, _) in open_mics(state) {
         if let ChannelId::Input(i) = cid {
@@ -198,6 +196,14 @@ pub fn sweep_open_mics(state: &mut TuxMix) {
             }
         }
     }
+}
+
+/// On the tick: "AN1 is out of Main" said no more once it isn't (Undo put
+/// it back). A mic kept in the speakers on purpose stays kept, between
+/// starts too, until Audra settings → App warns again (the owner's
+/// choice, critique #7).
+pub fn sweep_open_mics(state: &mut TuxMix) {
+    mark_heard(state);
     // Opened, then gone (kept, taken out, muted): it comes back as a line.
     if state.open_mic_expanded && crate::sidebar::open_mic_shown(state).is_none() && state.open_mic_taken.is_none() {
         state.open_mic_expanded = false;
@@ -225,6 +231,18 @@ pub fn speakers_up(state: &TuxMix, pair: usize) -> bool {
     let level = crate::control_room::user_output_level(state, ch);
     let muted = state.device.outputs().get(ch).is_some_and(|o| o.mute);
     level > 0.0 && !muted
+}
+
+/// The speaker pair that plays mix `pair` now: Main's mix plays on Main B
+/// while Speaker B is on (and Main's own pair is silent then); every other
+/// mix on its own output.
+pub fn playing_pair(state: &TuxMix, pair: usize) -> usize {
+    let assign = state.control_room.assign;
+    if assign.main_b.is_some() && pair == assign.main {
+        crate::control_room::monitor_pair(state)
+    } else {
+        pair
+    }
 }
 
 /// Whether the placard warns of an open mic now (Quick's "All set" says

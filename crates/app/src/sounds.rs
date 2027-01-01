@@ -1404,7 +1404,7 @@ pub fn play_fx_preview(settings: &crate::fx_loop::FxSettings, volume_db: f32) ->
         match play_until(player, bytes, stop, std::time::Duration::from_secs(8)) {
             Ok(true) => {}
             Ok(false) => {
-                log::warn!("The effects' sample didn't play: pw-play ended with an error");
+                log::warn!("The effects' sample didn't play: pw-play ended with an error or never finished");
                 PREVIEW_FAILED.store(true, Ordering::Relaxed);
             }
             Err(e) => {
@@ -1418,8 +1418,8 @@ pub fn play_fx_preview(settings: &crate::fx_loop::FxSettings, volume_db: f32) ->
 }
 
 /// Runs `player` with `bytes` on its input until it ends, `stop` says so
-/// or `most` has passed; false when it ended by itself with an error, an
-/// error when it can't start. Fed from a
+/// or `most` has passed; false when it ended by itself with an error or
+/// was still going at `most`, an error when it can't start. Fed from a
 /// thread of its own: the write lasts about as long as the sound, and the
 /// sound has to be stoppable all the while (stopped, the pipe breaks and
 /// that thread ends).
@@ -1435,10 +1435,13 @@ fn play_until(mut player: Command, bytes: Vec<u8>, stop: impl Fn() -> bool, most
         if let Ok(Some(status)) = child.try_wait() {
             return Ok(status.success());
         }
-        if stop() || started.elapsed() > most {
+        let stuck = started.elapsed() > most;
+        if stop() || stuck {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(true);
+            // Stopped when told is fine; still going at its limit, it
+            // never played (it read as played: both reviews, 2027-01-01).
+            return Ok(!stuck);
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -1460,10 +1463,12 @@ mod preview_tests {
         };
         let bytes = vec![0u8; 1_400_000];
         let at = Instant::now();
-        play_until(stuck(), bytes.clone(), || at.elapsed() > Duration::from_millis(100), Duration::from_secs(20)).unwrap();
+        let told = play_until(stuck(), bytes.clone(), || at.elapsed() > Duration::from_millis(100), Duration::from_secs(20)).unwrap();
+        assert!(told, "stopped when told: nothing went wrong");
         assert!(at.elapsed() < Duration::from_secs(5), "stopped when told: {:?}", at.elapsed());
         let at = Instant::now();
-        play_until(stuck(), bytes, || false, Duration::from_millis(100)).unwrap();
+        let played = play_until(stuck(), bytes, || false, Duration::from_millis(100)).unwrap();
+        assert!(!played, "still going at its limit: it didn't play");
         assert!(at.elapsed() < Duration::from_secs(5), "stopped at its limit: {:?}", at.elapsed());
         assert!(!play_until(Command::new("false"), Vec::new(), || false, Duration::from_secs(5)).unwrap(), "ended with an error");
         assert!(play_until(Command::new("no-such-player-audra"), Vec::new(), || false, Duration::from_secs(1)).is_err());

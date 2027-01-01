@@ -2476,6 +2476,9 @@ pub struct TuxMix {
     pub midi_bindings: Vec<crate::midi::Binding>,
     pub midi_pick: Option<crate::midi::MidiTarget>,
     pub midi_learn: Option<crate::midi::MidiTarget>,
+    /// Each control's and bend's last value: a key bound to one is
+    /// pressed on the way past half, not at every value above it.
+    pub midi_last: std::collections::HashMap<crate::midi::MidiSource, u16>,
     /// Mackie Control (`mackie`) and the MIDI ports there are.
     pub mackie: crate::mackie::Mackie,
     pub midi_ports: Vec<crate::midi::MidiPort>,
@@ -3481,6 +3484,7 @@ pub fn new(mock: bool, osc_config: Option<OscConfig>, backend: Option<String>) -
         midi_bindings: Vec::new(),
         midi_pick: None,
         midi_learn: None,
+        midi_last: std::collections::HashMap::new(),
         mackie: crate::mackie::Mackie { meters: true, ..Default::default() },
         midi_ports: Vec::new(),
         show_workspaces: false,
@@ -6476,7 +6480,15 @@ fn apply_grouped_volume(state: &mut TuxMix, cid: ChannelId, out: usize, v: f32) 
 /// mixes alone (a glide from silence, step by step).
 fn apply_grouped_volume_trimmed(state: &mut TuxMix, cid: ChannelId, out: usize, v: f32, trim: bool) {
     let others = propagation_set(state, cid, sidebar::GroupLink::Fader);
-    let old = state.device.volume(cid, out).unwrap_or(v);
+    // An output's old level as you set it, as `v` is: read from the unit,
+    // a dimmed Main's was lower by the whole Dim amount, and every move
+    // (one that moved nothing too) handed that on to the group's other
+    // faders, up to the top (Fable's review, 2027-01-01; the test took
+    // Phones from -18 dB to +6 dB in three).
+    let old = match cid {
+        ChannelId::Output(ch) => crate::control_room::user_output_level(state, ch),
+        _ => state.device.volume(cid, out).unwrap_or(v),
+    };
     let delta_db = vol_to_db(v) - vol_to_db(old);
     set_channel_volume(state, cid, out, v);
     notify_osc(state, OscOutbound::Volume(cid, out, v));
@@ -6491,7 +6503,22 @@ fn apply_grouped_volume_trimmed(state: &mut TuxMix, cid: ChannelId, out: usize, 
     let delta_t = crate::widgets::fader::vol_to_t(v) - crate::widgets::fader::vol_to_t(old);
     let now = Instant::now();
     for sel in others {
-        let cur = state.device.volume(sel, out).unwrap_or(0.0);
+        // A member output still on its way up (after Recall, a Dim amount
+        // changed, a start with Dim on) stays with that ramp: written here
+        // it landed at the ramp's end in one step, then the ramp's next
+        // tick took it back down (Fable's second look, 2027-01-01).
+        if let ChannelId::Output(ch) = sel {
+            if state.level_ramps.contains_key(&ch) || state.level_ramps.contains_key(&(ch ^ 1)) {
+                continue;
+            }
+        }
+        // A member output's level as you set it too: a dimmed Main read
+        // from the unit came back 20 dB down as its own level when Phones
+        // led (the advisor's mirror case, 2027-01-01).
+        let cur = match sel {
+            ChannelId::Output(ch) => crate::control_room::user_output_level(state, ch),
+            _ => state.device.volume(sel, out).unwrap_or(0.0),
+        };
         // From where a glide under way is going, so a drag carries on from
         // the member's place on its travel, not from mid-glide.
         let base = state.fader_glides.get(&(sel, out)).map_or(cur, |g| g.to);
@@ -6631,6 +6658,9 @@ fn osc_snapshot(state: &mut TuxMix) {
             outputs: state.device.output_pair_count() * 2,
         },
     );
+    // Solo as the window has it (`channel_is_soloed`): the unit's own flag
+    // is never set, so a surface connecting read every solo as off
+    // (Opus's review, 2027-01-01).
     // A controller connecting after startup shouldn't stay blind
     // until the next manual change — snapshot everything once.
     let n_out = state.device.output_pair_count();
@@ -6642,7 +6672,7 @@ fn osc_snapshot(state: &mut TuxMix) {
             notify_osc(state, OscOutbound::Pan(cid, out, pan));
         }
         notify_osc(state, OscOutbound::Mute(cid, ch.mute));
-        notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+        notify_osc(state, OscOutbound::Solo(cid, channel_is_soloed(state, cid)));
         if let Some(gain) = ch.gain {
             notify_osc(state, OscOutbound::Gain(ch.id, gain));
         }
@@ -6658,12 +6688,14 @@ fn osc_snapshot(state: &mut TuxMix) {
             notify_osc(state, OscOutbound::Pan(cid, out, pan));
         }
         notify_osc(state, OscOutbound::Mute(cid, ch.mute));
-        notify_osc(state, OscOutbound::Solo(cid, ch.solo));
+        notify_osc(state, OscOutbound::Solo(cid, channel_is_soloed(state, cid)));
     }
     for ch in state.device.outputs().to_vec() {
-        notify_osc(state, OscOutbound::OutputVolume(ch.id, ch.volume));
+        // Your own level: a dimmed Main's from the unit is 20 dB down,
+        // and a surface echoing it back set that as yours.
+        notify_osc(state, OscOutbound::OutputVolume(ch.id, crate::control_room::user_output_level(state, ch.id)));
         notify_osc(state, OscOutbound::Mute(ChannelId::Output(ch.id), ch.mute));
-        notify_osc(state, OscOutbound::Solo(ChannelId::Output(ch.id), ch.solo));
+        notify_osc(state, OscOutbound::Solo(ChannelId::Output(ch.id), channel_is_soloed(state, ChannelId::Output(ch.id))));
         if ch.id % 2 == 0 {
             notify_osc(state, OscOutbound::Loopback(ch.id / 2, ch.loopback));
         }
@@ -6680,7 +6712,7 @@ fn osc_echo(state: &mut TuxMix, cmd: &OscCommand) {
         OscCommand::Pan(cid, out, _) => strip_pan(state, cid, out).map(|p| OscOutbound::Pan(cid, out, p)),
         OscCommand::Mute(cid, _) => Some(OscOutbound::Mute(cid, channel_is_muted(state, cid))),
         OscCommand::Solo(cid, _) => Some(OscOutbound::Solo(cid, channel_is_soloed(state, cid))),
-        OscCommand::OutputVolume(i, _) => state.device.outputs().get(i).map(|o| OscOutbound::OutputVolume(i, o.volume)),
+        OscCommand::OutputVolume(i, _) => state.device.outputs().get(i).map(|_| OscOutbound::OutputVolume(i, crate::control_room::user_output_level(state, i))),
         OscCommand::Gain(i, _) => input(state, i).and_then(|c| c.gain).map(|g| OscOutbound::Gain(i, g)),
         OscCommand::Phantom(i, _) => input(state, i).map(|c| OscOutbound::Phantom(i, c.phantom)),
         OscCommand::Pad(i, _) => input(state, i).map(|c| OscOutbound::Pad(i, c.pad)),
@@ -7775,7 +7807,9 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
             crate::tricks::expire(state);
             // Locked, Audra makes no sound (`sounds::set_quiet`).
             crate::sounds::set_quiet(state.ui_locked);
-            // On air, the win notes and the clip tick hold back.
+            // On air, the win notes and the clip tick hold back: the mics
+            // heard this tick count already.
+            crate::quick::mark_heard(state);
             crate::sounds::set_on_air(on_air(state));
             // The sample's player failed after its press said "Playing".
             if crate::sounds::take_preview_failed() {
@@ -10477,6 +10511,7 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::SetMidiEnabled(on) => {
             state.midi_enabled = on;
             state.midi_learn = None;
+            state.midi_last.clear();
         }
         Message::MidiPick(target) => state.midi_pick = Some(target),
         Message::MidiLearn(target) => state.midi_learn = target,
@@ -10505,6 +10540,15 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
         Message::MackieExtender(name) => state.mackie.extender = name,
         Message::SetMackieExtenderLeft(left) => state.mackie.extender_left = left,
         Message::Midi(event) => {
+            // A repeat is a different value while still past half (a sweep);
+            // the same value again is a new press: a footswitch that sends
+            // only 127, never a release, went dead after its first press
+            // (Opus's second look, 2027-01-01).
+            let now = crate::midi::pressed(&event);
+            let last = state.midi_last.insert(event.source, event.value);
+            let repeat = now
+                && !matches!(event.source, crate::midi::MidiSource::Note { .. })
+                && last.is_some_and(|l| l != event.value && crate::midi::pressed(&crate::midi::MidiEvent { value: l, ..event }));
             // Learning: this event's control now drives the target (one
             // control, one job: an earlier binding of it is replaced).
             if let Some(target) = state.midi_learn.take() {
@@ -10521,6 +10565,9 @@ fn update_decided(state: &mut TuxMix, message: Message) -> Task<Message> {
                 .midi_bindings
                 .iter()
                 .filter(|b| b.source == event.source)
+                // A key: once as its control passes half, not again at
+                // each value above it.
+                .filter(|b| !(repeat && matches!(b.target, crate::midi::MidiTarget::Key(_))))
                 .filter_map(|b| crate::midi::message_for(state, b.target, event))
                 .collect();
             state.from_remote = true;
@@ -13155,7 +13202,7 @@ fn forget_gone_open_mics(state: &mut TuxMix) {
     if state.open_mic_seen.is_empty() {
         return;
     }
-    let live: Vec<(ChannelId, usize)> = crate::quick::open_mics_in_speakers(state).into_iter().filter(|(_, p)| crate::quick::speakers_up(state, *p)).collect();
+    let live: Vec<(ChannelId, usize)> = crate::quick::open_mics_in_speakers(state).into_iter().filter(|(_, p)| crate::quick::speakers_up(state, crate::quick::playing_pair(state, *p))).collect();
     state.open_mic_seen.retain(|(c, p, _)| live.contains(&(*c, *p)));
 }
 
@@ -13180,7 +13227,9 @@ pub struct MicHeat {
 fn mic_heat(state: &TuxMix, cid: ChannelId, pair: usize) -> MicHeat {
     let db = |v: f32| 20.0 * v.max(1e-6).log10();
     let send_db = db(state.device.volume(cid, pair).unwrap_or(0.0)).max(-90.0);
-    let ch = if state.device.outputs_one_per_pair() { pair } else { pair * 2 };
+    // The speakers that play this mix (Main B's while Speaker B is on).
+    let play = crate::quick::playing_pair(state, pair);
+    let ch = if state.device.outputs_one_per_pair() { play } else { play * 2 };
     let out_db = db(crate::control_room::user_output_level(state, ch)).max(-90.0);
     let assign = state.control_room.assign;
     let dimmed = state.control_room.is_dimmed() && (pair == assign.main || Some(pair) == assign.main_b);
@@ -15934,7 +15983,11 @@ fn top_bar(state: &TuxMix) -> Element<'_, Message> {
         eprintln!("BAR w {} room {} fixed {} label {} named {} free {} chip {} -> {:?} mem {:?}", state.window_width, state.window_width - sidebar_px(state) - 16.0 * scale, fixed, label_w * scale, named, free, chip, step, mem);
     }
     let (no_label, bar_tight, chip_room) = (step.no_label, step.bar_tight, step.chip_room);
-    let tab_pad = if bar_tight { theme::SPACE_SM } else { theme::SPACE_XL };
+    // At the least window the light alone had 10 px of its 19 and was
+    // squeezed to an empty ring (the 640 px capture, 2027-01-01): the tabs
+    // give it their last 12 px.
+    let bar_least = bar_tight && chip_room < DOT_CHIP_W * scale;
+    let tab_pad = if bar_least { theme::SPACE_TIGHT } else if bar_tight { theme::SPACE_SM } else { theme::SPACE_XL };
     let bar_gap = if bar_tight { theme::SPACE_LG } else { theme::SPACE_XXL };
     // Each tab with a quiet line of plain words under its name when the bar
     // has room (`words_fit`).
@@ -17083,6 +17136,7 @@ pub(crate) fn strip_params<'a>(
         has_sensitivity: false,
         sensitivity_plus4: false,
         has_eq: false,
+        eq_slot: false,
         eq_enabled: false,
         has_dyn: false,
         dyn_on: false,
@@ -17204,6 +17258,7 @@ pub(crate) fn strip_params<'a>(
                 has_sensitivity: ch.sensitivity.is_some(),
                 sensitivity_plus4: ch.sensitivity == Some(Sensitivity::Plus4dBu),
                 has_eq: ch.eq.is_some(),
+                eq_slot: state.device.inputs().iter().any(|c| c.eq.is_some()),
                 eq_enabled: ch.eq.is_some_and(|e| e.enabled),
                 has_dyn: crate::dynamics_panel::has_d(state, cid),
                 dyn_on: crate::dynamics_panel::lit(state, cid),
@@ -17269,6 +17324,7 @@ pub(crate) fn strip_params<'a>(
                 has_phase: state.device.can_output_proc() && !state.device.outputs_one_per_pair(),
                 phase: sides.iter().any(|&c| s.output_phase_of(c)),
                 has_eq: state.device.can_output_eq(i),
+                eq_slot: state.device.can_output_eq(0),
                 eq_enabled: state.device.eq_of(OUT_EQ + i).is_some_and(|e| e.enabled),
                 has_dyn: crate::dynamics_panel::has_d(state, cid),
                 dyn_on: crate::dynamics_panel::lit(state, cid),
@@ -17352,6 +17408,10 @@ pub(crate) const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
 /// the hand sum runs short by about 100 px at the narrowest windows, so
 /// it gives way early.
 const BAR_TIGHT: f32 = 160.0;
+
+/// The device chip as its light alone (`sidebar::device_button`'s last
+/// form): the dot, its padding and rim.
+const DOT_CHIP_W: f32 = 20.0;
 
 /// The chip's most room once the tabs have tightened (`bar_tight`): about
 /// its short state word ("Sim"), never a longer form than one wider window.
@@ -23902,6 +23962,103 @@ mod tests {
         assert!((hw(&state, mic, 0) - 0.4).abs() < 1e-6);
         assert_eq!(hw(&state, mic, 2), 0.0);
         assert!(!is_undoable(&Message::SpeakerBToggle));
+    }
+
+    #[test]
+    fn an_open_mic_on_speaker_b_is_on_air_with_mains_own_speakers_down() {
+        // Opus's review, 2027-01-01: Speaker B plays Main's mix, and the
+        // check asked only whether Main's own output was up.
+        let mut state = with_main_b();
+        let (cid, main) = (ChannelId::Input(0), state.control_room.assign.main);
+        let ChannelId::Output(m) = output_strip(&state, 0) else { unreachable!() };
+        let ChannelId::Output(b) = output_strip(&state, 2) else { unreachable!() };
+        let _ = update(&mut state, Message::Gain(0, 30));
+        let _ = state.device.set_volume(cid, main, 0.7);
+        let _ = state.device.set_volume(ChannelId::Output(m), 0, 0.0);
+        let _ = state.device.set_volume(ChannelId::Output(b), 0, 0.8);
+        state.open_mic_heard.insert(cid, Instant::now());
+        assert!(!super::on_air(&state), "Main down, Speaker B off: nothing plays it");
+        let _ = update(&mut state, Message::SpeakerBToggle);
+        assert!(state.control_room.speaker_b);
+        assert!(super::on_air(&state), "Speaker B on and up: the mic is in those speakers");
+        assert_eq!(crate::sidebar::open_mic_shown(&state), Some((cid, main)), "and the warning shows");
+        // Opened, it stays quiet: its "seen" mark was dropped each tick,
+        // the check there asking Main's own speakers (Opus's second look).
+        let _ = update(&mut state, Message::OpenMicExpand);
+        super::forget_gone_open_mics(&mut state);
+        assert!(super::open_mic_quiet(&state, cid, main), "seen: quiet");
+        // Main B turned down: the mic plays nowhere, Main's own fader up or not.
+        let _ = state.device.set_volume(ChannelId::Output(m), 0, 0.8);
+        let _ = state.device.set_volume(ChannelId::Output(b), 0, 0.0);
+        assert!(!super::on_air(&state), "Speaker B on and down: Main's own pair is silent");
+    }
+
+    #[test]
+    fn a_dimmed_main_moved_in_a_fader_group_leaves_its_partner_where_the_move_puts_it() {
+        // Fable's review, 2027-01-01: the lead's old level was read from
+        // the unit (dimmed), its new one was yours (not dimmed), so every
+        // move handed the whole Dim amount on to the group's other faders.
+        let mut state = new(true, None, None);
+        let main = output_strip(&state, 0);
+        let phones = output_strip(&state, 1);
+        let (ChannelId::Output(m), ChannelId::Output(p)) = (main, phones) else { unreachable!() };
+        let _ = update(&mut state, Message::VolumeChanged(main, m, 0.8));
+        let _ = update(&mut state, Message::VolumeChanged(phones, p, 0.3));
+        super::settle_glides(&mut state);
+        state.selected.insert(main);
+        state.selected.insert(phones);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(&mut state, Message::GroupLinkToggle(0, sidebar::GroupLink::Fader));
+        state.selected.clear();
+        let _ = update(&mut state, Message::DimToggle);
+        super::settle_glides(&mut state);
+        assert!(state.control_room.is_dimmed());
+        let before = state.device.outputs()[p].volume;
+        // Main "moved" to where it already stands, three times (a surface
+        // echoing its position does this).
+        for _ in 0..3 {
+            let _ = update(&mut state, Message::VolumeChanged(main, m, 0.8));
+            super::settle_glides(&mut state);
+        }
+        let after = state.device.outputs()[p].volume;
+        assert!((after - before).abs() < 1e-3, "Phones moved with a Main that didn't: {before} -> {after}");
+    }
+
+    /// Main at 0.8 and Phones at 0.3 in one fader group, Dim on or not;
+    /// then `lead` moved to `to`. Your own levels after: (Main, Phones).
+    fn grouped_outputs_after(dim: bool, lead_is_main: bool, to: f32) -> (f32, f32) {
+        let mut state = new(true, None, None);
+        let main = output_strip(&state, 0);
+        let phones = output_strip(&state, 1);
+        let (ChannelId::Output(m), ChannelId::Output(p)) = (main, phones) else { unreachable!() };
+        let _ = update(&mut state, Message::VolumeChanged(main, m, 0.8));
+        let _ = update(&mut state, Message::VolumeChanged(phones, p, 0.3));
+        super::settle_glides(&mut state);
+        state.selected.insert(main);
+        state.selected.insert(phones);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(&mut state, Message::GroupLinkToggle(0, sidebar::GroupLink::Fader));
+        state.selected.clear();
+        if dim {
+            let _ = update(&mut state, Message::DimToggle);
+            super::settle_glides(&mut state);
+        }
+        let (lead, ch) = if lead_is_main { (main, m) } else { (phones, p) };
+        let _ = update(&mut state, Message::VolumeChanged(lead, ch, to));
+        super::settle_glides(&mut state);
+        (crate::control_room::user_output_level(&state, m), crate::control_room::user_output_level(&state, p))
+    }
+
+    #[test]
+    fn dim_changes_nothing_about_how_a_fader_group_moves() {
+        // Main leads: Phones gets the same travel, dimmed or not.
+        let (plain, dimmed) = (grouped_outputs_after(false, true, 0.9), grouped_outputs_after(true, true, 0.9));
+        assert!((plain.0 - 0.9).abs() < 1e-3 && (dimmed.0 - 0.9).abs() < 1e-3, "Main where it was put: {plain:?} {dimmed:?}");
+        assert!((plain.1 - dimmed.1).abs() < 1e-3, "Phones, Main leading: {} without Dim, {} with", plain.1, dimmed.1);
+        // Phones leads: Main's own level gets the same travel, dimmed or not.
+        let (plain, dimmed) = (grouped_outputs_after(false, false, 0.4), grouped_outputs_after(true, false, 0.4));
+        assert!((plain.1 - 0.4).abs() < 1e-3 && (dimmed.1 - 0.4).abs() < 1e-3, "Phones where it was put: {plain:?} {dimmed:?}");
+        assert!((plain.0 - dimmed.0).abs() < 1e-3, "Main, Phones leading: {} without Dim, {} with", plain.0, dimmed.0);
     }
 
     #[test]

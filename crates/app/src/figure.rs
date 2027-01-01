@@ -221,10 +221,9 @@ fn add_example_to(root: &Path, which: Example) -> Result<String, String> {
     if let Some(id) = same_figure(root, files) {
         return Ok(id);
     }
-    let id = free_name(root, which.folder())?;
+    let id = new_folder(root, which.folder())?;
     let to = root.join(&id);
     let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(&to)?;
         for (name, bytes) in files {
             std::fs::write(to.join(name), bytes)?;
         }
@@ -252,9 +251,21 @@ fn same_figure<N: AsRef<str>, B: AsRef<[u8]>>(root: &Path, files: &[(N, B)]) -> 
     })
 }
 
-/// `base`, or `base-2`, `base-3`… if that's taken in `root`.
-fn free_name(root: &Path, base: &str) -> Result<String, String> {
-    (1..1000).map(|n| if n == 1 { base.to_string() } else { format!("{base}-{n}") }).find(|id| !root.join(id).exists()).ok_or_else(|| "too many figures of that name".to_string())
+/// A new folder in `root` named `base`, or `base-2`, `base-3`… if that's
+/// taken: made here, so two adds at once never share one (looked for and
+/// made in two steps, both took the same name, and the one that failed
+/// removed the other's copy; both reviews, 2027-01-01).
+fn new_folder(root: &Path, base: &str) -> Result<String, String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("couldn't make the figures folder: {e}"))?;
+    for n in 1..1000 {
+        let id = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
+        match std::fs::create_dir(root.join(&id)) {
+            Ok(()) => return Ok(id),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("couldn't make its folder: {e}")),
+        }
+    }
+    Err("too many figures of that name".to_string())
 }
 
 /// Copies the figure in `from` into its own folder in `root`: loaded
@@ -291,10 +302,9 @@ fn add_to(from: &Path, root: &Path) -> Result<String, String> {
     if base.is_empty() {
         base = "figure".into();
     }
-    let id = free_name(root, &base)?;
+    let id = new_folder(root, &base)?;
     let to = root.join(&id);
     let copy = || -> std::io::Result<()> {
-        std::fs::create_dir_all(&to)?;
         for (name, bytes) in &files {
             std::fs::write(to.join(name), bytes)?;
         }
@@ -527,6 +537,19 @@ pub mod tests {
 
     /// "Try Bolt": the built-in example is written once and loads; and so
     /// does Biscuit the puppy, beside it.
+    #[test]
+    fn a_new_folder_never_takes_one_that_is_there() {
+        let root = std::env::temp_dir().join(format!("audra-figure-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(new_folder(&root, "bolt").as_deref(), Ok("bolt"));
+        // Made, not only named: a second add gets its own, whether or not
+        // the first has written anything yet.
+        assert!(root.join("bolt").is_dir());
+        assert_eq!(new_folder(&root, "bolt").as_deref(), Ok("bolt-2"));
+        assert_eq!(new_folder(&root, "bolt").as_deref(), Ok("bolt-3"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_built_in_example_is_added_once() {
         let root = folder("example-root");

@@ -370,6 +370,12 @@ pub fn handle(state: &mut TuxMix, req: Request) -> Task<Message> {
         "snapshot" => {
             let n = req.cmd.get("n").and_then(Value::as_u64).filter(|n| (1..=8).contains(n));
             match n {
+                // Locked, a snapshot isn't loaded: said, where it answered
+                // "ok" with the snapshot's name (Opus's review, 2027-01-01).
+                Some(_) if state.ui_locked => {
+                    req.reply.send(json!({"ok": false, "error": "Audra is locked: unlock it first"}));
+                    Task::none()
+                }
                 Some(n) if state.stored_snapshots[n as usize - 1] => {
                     let task = crate::app::update(state, Message::SnapshotClicked(n as u8));
                     let name = crate::app::snapshot_title(state, Some(n as usize));
@@ -704,6 +710,16 @@ mod tests {
         assert_eq!(crate::app::prefs_of(&state).control_link, Some(true));
         let _ = crate::app::update(&mut state, Message::SetControlLink(false));
         assert_eq!(crate::app::prefs_of(&state).control_link, None);
+    }
+
+    #[test]
+    fn a_snapshot_asked_for_while_locked_is_refused_and_says_so() {
+        let mut state = crate::app::new(true, None, None);
+        state.stored_snapshots[0] = true;
+        let _ = crate::app::update(&mut state, Message::SetUiLock(true));
+        let r = ask(&mut state, json!({"cmd": "snapshot", "n": 1}));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("locked")), "{r}");
     }
 
     #[test]

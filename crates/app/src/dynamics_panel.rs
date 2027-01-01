@@ -2422,7 +2422,10 @@ fn simple_section<'a>(state: &'a TuxMix, cid: ChannelId, p: &DynamicsParams, sca
                     crate::widgets::fader::target_meter(l, r, crate::quick::BAND, scale, 0.0),
                     text(words).size(theme::TEXT_SM * scale).color(theme::text_sec()),
                 ]
-                .spacing(theme::SPACE_HAIRLINE),
+                // Clear of the scale's numbers: a pixel under them, the
+                // words read as part of the scale (the polish round of
+                // 2027-01-01).
+                .spacing(theme::SPACE_SM * scale),
                 "Your level coming in: too quiet, a good level (in the band), a little hot, or too loud. It's set with the gain, before anything here",
                 scale,
             ));

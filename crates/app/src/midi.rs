@@ -149,16 +149,28 @@ pub fn target_label(state: &TuxMix, target: MidiTarget) -> String {
 /// The message `event` sends through `binding`'s target, if any: a fader
 /// follows a control change on the fader's own taper; a mute, solo or key
 /// follows a button (a note pressed, or a control change crossing 64).
+/// Whether an event holds its control down: a note sounding, a control
+/// change or a bend at or past half its travel.
+pub fn pressed(event: &MidiEvent) -> bool {
+    match event.source {
+        MidiSource::Note { .. } => event.value > 0,
+        MidiSource::Cc { .. } => event.value >= 64,
+        MidiSource::Bend { .. } => event.value >= 8192,
+    }
+}
+
+/// Whether a client is one of Audra's own (the reader "Audra", the Mackie
+/// writer "Audra Mackie"), by its name.
+fn own_name(client_name: &str) -> bool {
+    client_name.starts_with("Audra")
+}
+
 pub fn message_for(state: &TuxMix, target: MidiTarget, event: MidiEvent) -> Option<Message> {
     let level = || match event.source {
         MidiSource::Bend { .. } => crate::widgets::fader::t_to_vol(event.value as f32 / 16383.0),
         _ => crate::widgets::fader::t_to_vol(event.value as f32 / 127.0),
     };
-    let pressed = match event.source {
-        MidiSource::Note { .. } => event.value > 0,
-        MidiSource::Cc { .. } => event.value >= 64,
-        MidiSource::Bend { .. } => event.value >= 8192,
-    };
+    let pressed = pressed(&event);
     // A binding made before the channel was kept from remote control does
     // nothing now.
     if let MidiTarget::Fader(cid) | MidiTarget::Mute(cid) | MidiTarget::Solo(cid) = target {
@@ -269,7 +281,7 @@ fn destinations(seq: &alsa::seq::Seq, own_client: i32) -> Vec<MidiPort> {
     for client in alsa::seq::ClientIter::new(seq) {
         let client_name = client.get_name().unwrap_or("").to_string();
         for info in alsa::seq::PortIter::new(seq, client.get_client()) {
-            if is_destination(&info, own_client) && !client_name.starts_with("Audra") {
+            if is_destination(&info, own_client) && !own_name(&client_name) {
                 out.push(MidiPort {
                     name: format!("{client_name}: {}", info.get_name().unwrap_or("")),
                     client: info.get_client(),
@@ -311,6 +323,14 @@ fn read_loop(tx: &tokio::sync::mpsc::Sender<FromMidi>) -> Result<(), String> {
     // Connect the ones already here.
     let mut found = Vec::new();
     for client in alsa::seq::ClientIter::new(&seq) {
+        // Never Audra's own Mackie writer: its port is readable, so the
+        // lights and fader positions sent to a surface came back as
+        // presses of the learned bindings (the EQ light is note 44: a pad
+        // learned on it unmuted what it had just muted; Opus's review,
+        // 2027-01-01).
+        if own_name(client.get_name().unwrap_or("")) {
+            continue;
+        }
         for info in alsa::seq::PortIter::new(&seq, client.get_client()) {
             if is_controller(&info, me) {
                 found.push(Addr { client: info.get_client(), port: info.get_port() });
@@ -325,7 +345,19 @@ fn read_loop(tx: &tokio::sync::mpsc::Sender<FromMidi>) -> Result<(), String> {
 
     let mut input = seq.input();
     loop {
-        let event = input.event_input().map_err(|e| e.to_string())?;
+        let event = match input.event_input() {
+            Ok(event) => event,
+            // Events were lost (the queue filled while the window was
+            // busy): said, and the reader goes on. It ended here for good,
+            // with the switch still on (Opus's review, 2027-01-01).
+            Err(e) if e.errno() == libc::ENOSPC => {
+                log::warn!("MIDI: some events were lost (the queue was full)");
+                // Never a busy loop, should the error repeat.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         let src = event.get_source();
         let from = (src.client, src.port);
         let midi = match event.get_type() {
@@ -353,7 +385,8 @@ fn read_loop(tx: &tokio::sync::mpsc::Sender<FromMidi>) -> Result<(), String> {
             EventType::PortStart => {
                 if let Some(addr) = event.get_data::<Addr>() {
                     if let Ok(info) = seq.get_any_port_info(addr) {
-                        if is_controller(&info, me) {
+                        let ours = seq.get_any_client_info(addr.client).is_ok_and(|c| own_name(c.get_name().unwrap_or("")));
+                        if is_controller(&info, me) && !ours {
                             connect(&seq, addr, own);
                         }
                     }
@@ -431,5 +464,49 @@ mod tests {
         let _ = update(&mut state, Message::Midi(MidiEvent::new(MidiSource::Cc { channel: 1, number: 64 }, 127)));
         assert!(state.control_room.is_dimmed());
         assert_eq!(MidiSource::Cc { channel: 1, number: 64 }.to_string(), "CC 64 (ch 2)");
+    }
+
+    /// A pedal or knob bound to a key sends a run of values on its way
+    /// up: each one past half pressed the key again, so Dim, Talkback or
+    /// the lock ended wherever the count fell (Opus's review, 2027-01-01).
+    #[test]
+    fn a_control_swept_past_half_presses_its_key_once() {
+        let mut state = new(true, None, None);
+        state.midi_enabled = true;
+        let pedal = MidiSource::Cc { channel: 0, number: 64 };
+        state.midi_bindings.push(Binding { source: pedal, target: MidiTarget::Key(KeyAction::Dim) });
+        for value in [10, 40, 64, 80, 100, 127] {
+            let _ = update(&mut state, Message::Midi(MidiEvent::new(pedal, value)));
+        }
+        assert!(state.control_room.is_dimmed(), "one press on the way up");
+        for value in [100, 70, 64] {
+            let _ = update(&mut state, Message::Midi(MidiEvent::new(pedal, value)));
+        }
+        assert!(state.control_room.is_dimmed(), "still held past half: no press");
+        let _ = update(&mut state, Message::Midi(MidiEvent::new(pedal, 20)));
+        let _ = update(&mut state, Message::Midi(MidiEvent::new(pedal, 90)));
+        assert!(!state.control_room.is_dimmed(), "let go and pressed again: the second press");
+    }
+
+    /// A footswitch that sends only 127, never a release: each press
+    /// counts, its first after Learn too.
+    #[test]
+    fn a_switch_that_never_sends_a_release_presses_every_time() {
+        let mut state = new(true, None, None);
+        state.midi_enabled = true;
+        let switch = MidiSource::Cc { channel: 0, number: 80 };
+        let _ = update(&mut state, Message::MidiLearn(Some(MidiTarget::Key(KeyAction::Dim))));
+        let _ = update(&mut state, Message::Midi(MidiEvent::new(switch, 127)));
+        assert!(state.midi_learn.is_none() && !state.control_room.is_dimmed(), "learned, not pressed");
+        let _ = update(&mut state, Message::Midi(MidiEvent::new(switch, 127)));
+        assert!(state.control_room.is_dimmed(), "the first press after Learn");
+        let _ = update(&mut state, Message::Midi(MidiEvent::new(switch, 127)));
+        assert!(!state.control_room.is_dimmed(), "and the next");
+    }
+
+    #[test]
+    fn audras_own_clients_are_known_by_name() {
+        assert!(own_name("Audra") && own_name("Audra Mackie"));
+        assert!(!own_name("X-Touch") && !own_name("nanoKONTROL2") && !own_name(""));
     }
 }
