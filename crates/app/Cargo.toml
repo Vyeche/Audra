@@ -28,7 +28,7 @@ tiny-skia = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 png = "0.17"
-ksni = { version = "0.3.7", features = ["blocking"] }
+ksni = { version = "0.4.0", features = ["blocking"] }
 # File dialogs (EQ preset import/export) through the desktop portal, which
 # COSMIC provides: no GTK. Since 0.18 it runs the portal call itself (no
 # runtime feature).
