@@ -4939,7 +4939,7 @@ fn fx_units_words(fx: (bool, bool)) -> &'static str {
 }
 
 /// What snapshot slot `n` (1-based) holds now.
-fn slot_scene(state: &TuxMix, n: usize) -> Option<Scene> {
+pub(crate) fn slot_scene(state: &TuxMix, n: usize) -> Option<Scene> {
     if state.device.is_mock() {
         state.mock_snapshots.get(n - 1).cloned().flatten()
     } else {

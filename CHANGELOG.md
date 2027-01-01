@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.10 — early preview (2027-01-01)
+
+A safety fix for **Let Claude drive Audra** (Audra settings → Remote, off unless you switched it on). If you use it, please update.
+
+- **48V stays yours:** a program working Audra could link AN1 and AN2 in a way that switched 48V on for AN2 without anyone pressing the key. Now it's refused, and the program is told that a person has to do it in Audra. The same goes for AN2's PAD and mute. Tested in Audra's simulation only, not yet on a real Babyface.
+- **Snapshots from a program:** one that can't be read is now reported as such, where the answer was "ok".
+
 ## 0.1.9 — early preview (2027-01-01)
 
 A safety fix: if you group faders and use Dim, please update. Earlier versions have this bug.
