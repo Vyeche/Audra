@@ -1792,9 +1792,14 @@ pub(crate) fn open_mic_names(state: &TuxMix, first: ChannelId) -> String {
 /// Every open mic that can howl now (`open_mic_shown` names one).
 pub(crate) fn open_mic_candidates(state: &TuxMix) -> Vec<(ChannelId, usize)> {
     let heard = |c: &ChannelId| state.open_mic_heard.get(c).is_some_and(|at| at.elapsed() < crate::quick::MIC_HEARD_FOR);
+    // With Speaker B on, Main's mix plays on Main B: a mic in it is in
+    // those speakers though Main's own are down (Opus's review,
+    // 2027-01-01: no warning, and Audra's own sounds played beside it).
+    // (`quick::playing_pair`: Main's own pair is silent then, so it isn't
+    // asked; Opus's second look.)
     crate::quick::open_mics_in_speakers(state)
         .into_iter()
-        .filter(|(c, p)| heard(c) && crate::quick::speakers_up(state, *p))
+        .filter(|(c, p)| heard(c) && crate::quick::speakers_up(state, crate::quick::playing_pair(state, *p)))
         .collect()
 }
 

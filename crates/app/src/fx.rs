@@ -357,7 +357,14 @@ pub fn update(state: &mut TuxMix, message: Message) -> Task<Message> {
                 // silence too.
                 let line = if crate::app::on_air(state) {
                     "Not while a mic is open or recording: the sample would be heard there."
-                } else if crate::sounds::play_fx_preview(&state.fx, state.ui_sound_db) {
+                } else if {
+                    // Not on air by this press's own look: the flag the
+                    // player reads is the tick's, up to half a second old,
+                    // and it ended in silence under "Playing" (Fable's
+                    // review, 2027-01-01).
+                    crate::sounds::set_on_air(false);
+                    crate::sounds::play_fx_preview(&state.fx, state.ui_sound_db)
+                } {
                     "Playing a clap as it is, then through the effects as they are set."
                 } else {
                     NO_SAMPLE

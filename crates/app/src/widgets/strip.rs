@@ -598,6 +598,11 @@ pub struct StripParams<'a> {
     /// Whether this input has an EQ strip at all (the 4 analog inputs
     /// only — see `InputChannel::eq`).
     pub has_eq: bool,
+    /// Whether a strip of this kind has an EQ key on this unit: one
+    /// without then keeps the key's place empty, so T, the wrench, D and
+    /// FX stand on the same lines along the row (they stepped 15 px
+    /// between AS1/2 and ADAT5/6; the polish round of 2027-01-01).
+    pub eq_slot: bool,
     /// Whether the EQ is currently engaged — lights up the trigger button
     /// even when its flyout isn't open, like the 48V/PAD toggles.
     pub eq_enabled: bool,
@@ -1030,7 +1035,7 @@ pub(crate) fn name_band_extra(lines: u8) -> f32 {
 /// (critique #30).
 fn phase_gives_way(p: &StripParams<'_>, fader_h: f32, scale: f32) -> bool {
     let t_key = usize::from(!matches!(p.cid, ChannelId::Output(_)));
-    let planned = t_key + usize::from(p.has_phase && p.protocol_features) + 1 + usize::from(p.has_eq && p.protocol_features) + usize::from(p.has_dyn);
+    let planned = t_key + usize::from(p.has_phase && p.protocol_features) + 1 + usize::from(eq_place(p)) + usize::from(p.has_dyn);
     // Not only where the stack still fits: a mic's fader at 1440x900 is
     // too short for all five keys already, and the send vanished with no
     // FX key at all (critique #47; the owner's pick, "go with
@@ -1053,7 +1058,7 @@ pub fn fx_wants_key(p: &StripParams<'_>, scale: f32) -> bool {
     }
     let fader_h = p.fader_h * scale;
     let t_key = usize::from(!matches!(p.cid, ChannelId::Output(_)));
-    let planned = t_key + usize::from(p.has_phase && p.protocol_features) + 1 + usize::from(p.has_eq && p.protocol_features) + usize::from(p.has_dyn);
+    let planned = t_key + usize::from(p.has_phase && p.protocol_features) + 1 + usize::from(eq_place(p)) + usize::from(p.has_dyn);
     let keys = planned - usize::from(phase_gives_way(p, fader_h, scale));
     side_top(fader_h, keys, scale) - MINI_GAP * scale < MINI_MIN_H * scale
 }
@@ -1542,6 +1547,12 @@ fn side_top(fader_h: f32, keys: usize, scale: f32) -> f32 {
     ((fader_h / 2.0 - SIDE_KEY * scale / 2.0).min(fader_h - stack_h(keys, scale) - SIDE_KEY_FOOT * scale)
         - (side_band(scale) - SIDE_KEY * scale) / 2.0)
         .max(0.0)
+}
+
+/// Whether the side column keeps an EQ key's place on this strip: its own
+/// key, or the empty place of one (`StripParams::eq_slot`).
+fn eq_place(p: &StripParams<'_>) -> bool {
+    (p.has_eq || p.eq_slot) && p.protocol_features
 }
 
 /// Whether `keys` side keys end inside a fader `fader_h` tall.
@@ -2118,6 +2129,11 @@ fn full_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             if eq_open { "Hide EQ" } else { "Show EQ (3-band + low cut)" },
             scale,
         )));
+    } else if eq_place(&p) {
+        // No EQ here, but one along the row: its place stays empty, so the
+        // keys under it keep their lines (`StripParams::eq_slot`).
+        side_keys += 1;
+        icon_col = icon_col.push(inert_band(scale, iced::widget::Space::new().width(SIDE_KEY * scale).height(SIDE_KEY * scale).into()));
     }
     // D under EQ, as TotalMix sets them (issue #27; the owner: "dynamics
     // should be a menu called D on the side").
