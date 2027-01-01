@@ -1,11 +1,13 @@
 # Changelog
 
-## Not released yet
+## 0.1.9 — early preview (2027-01-01)
 
+A safety fix: if you group faders and use Dim, please update. Earlier versions have this bug.
+
+- **Dim with grouped faders:** with Dim on, moving one fader of a group no longer throws the others off: Main could push your headphones up to full volume, and the headphones could pull Main's own level far down. Tested in Audra's simulation only, not yet on a real Babyface.
 - **Hear a sample:** a new press starts the clap again instead of piling claps up, louder each time. It stops when you lock the mix, record or open a mic, and says so when it can't play.
 - **Your own helper figures:** add one again after redrawing a picture and the new picture is used; one with a damaged picture is refused with the reason, and your chosen helper stays. The built-in ones not tried yet stay on offer in Audra settings → App.
 - **Quieter on air:** Audra's own chimes also hold back while Quick setup shows its open mic warning.
-- **Dim with grouped faders:** with Dim on, moving one fader of a group no longer throws the others off: Main could push your headphones up to full volume, and the headphones could pull Main's own level far down.
 - **Open mic warning with Speaker B:** a mic playing on your second pair of speakers is warned about too, even when the first pair is turned down, and Audra's own sounds hold back there.
 - **MIDI controllers:** a pedal or knob set to a key (Dim, Talkback, Lock) presses it once on the way up, not many times. Audra should no longer react to the lights it sends to a Mackie surface, and MIDI should carry on after a burst of lost messages (both not yet tried with a controller).
 - **OSC and the control link:** a surface that connects sees which strips are soloed, and asking for a snapshot while the mix is locked is refused with the reason.
