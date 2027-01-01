@@ -88,7 +88,7 @@ TOOLS = [
     },
     {
         "name": "audra_snapshot",
-        "description": "Recall one of Audra's stored snapshots (1-8), as a click on its key would. Changes what the unit plays; switches Reverb and Echo as the snapshot keeps them.",
+        "description": "Recall one of Audra's stored snapshots (1-8), as a click on its key would. Changes what the unit plays; switches Reverb and Echo as the snapshot keeps them. Refused when it would link IN1/IN2 with 48V on IN1 only, or PAD or mute on IN2 only, or while a 48V press waits: a person does that in Audra.",
         "inputSchema": {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1, "maximum": 8}}, "required": ["n"]},
     },
     {
@@ -98,7 +98,7 @@ TOOLS = [
     },
     {
         "name": "audra_strip",
-        "description": "One channel's split, fader and pan in the running Audra, as its controls would: strip PB1 / IN3 (1-based); action split, join, fader (db, never above 0), pan (-100..100), pan_reset (the knob's double-click); out = output pair (0 = Main 1/2). Changes what the unit plays.",
+        "description": "One channel's split, fader and pan in the running Audra, as its controls would: strip PB1 / IN3 (1-based); action split, join, fader (db, never above 0), pan (-100..100), pan_reset (the knob's double-click); out = output pair (0 = Main 1/2). Joining IN1/IN2 is refused when it would switch 48V on, PAD off or the mute off on AN2, or while a 48V press waits: a person does that in Audra. Changes what the unit plays.",
         "inputSchema": {"type": "object", "properties": {"strip": {"type": "string"}, "action": {"type": "string", "enum": ["split", "join", "fader", "pan", "pan_reset"]}, "db": {"type": "number"}, "pan": {"type": "integer", "minimum": -100, "maximum": 100}, "out": {"type": "integer", "minimum": 0}}, "required": ["strip", "action"]},
     },
     {

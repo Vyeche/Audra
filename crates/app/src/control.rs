@@ -32,7 +32,11 @@
 //!   split, fader and pan, as its controls would, into output pair `out`
 //!   (0, Main 1/2, unless given): `split` / `join` its pair, `fader`
 //!   `{"db": -20}` (never above 0 dB from here), `pan` `{"pan": -100..100}`,
-//!   `pan_reset` (a double-click on the knob). For checks at the unit
+//!   `pan_reset` (a double-click on the knob). `join` on AN1/2 is refused
+//!   when it would change AN2 (48V on, PAD off, unmuted), or while a 48V
+//!   press waits for its second: a person does that in the window. A
+//!   `snapshot` is refused when it would link AN1/2 with 48V on AN1 only,
+//!   or PAD or mute on AN2 only. For checks at the unit
 //!   (#59: the owner, 2026-12-10, "drive the whole thing").
 //! - `input` `{"strip": "IN1", "action": ...}`: a mic or instrument input's
 //!   EQ and AutoSet, as their controls would: `read` (gain, EQ, AutoSet,
@@ -377,6 +381,18 @@ pub fn handle(state: &mut TuxMix, req: Request) -> Task<Message> {
                     Task::none()
                 }
                 Some(n) if state.stored_snapshots[n as usize - 1] => {
+                    if let Some(why) = snapshot_refused(state, n as usize) {
+                        req.reply.send(json!({"ok": false, "error": why}));
+                        return Task::none();
+                    }
+                    if crate::app::slot_scene(state, n as usize).is_none() {
+                        // The window says so too; here it answered "ok".
+                        req.reply.send(json!({"ok": false, "error": format!("snapshot {n} couldn't be read")}));
+                        return crate::app::update(state, Message::SnapshotClicked(n as u8));
+                    }
+                    // A person's first press on the link named what it would
+                    // change then, not what this snapshot brings (Opus).
+                    state.link_armed = None;
                     let task = crate::app::update(state, Message::SnapshotClicked(n as u8));
                     let name = crate::app::snapshot_title(state, Some(n as usize));
                     req.reply.send(json!({"ok": true, "snapshot": name, "reverb": state.fx.reverb_on, "echo": state.fx.echo_on, "state": snapshot(state)}));
@@ -626,6 +642,60 @@ fn input(state: &mut TuxMix, cmd: &Value) -> (Task<Message>, Value) {
     (Task::batch(tasks), json!({"ok": ok, "strip": name, "action": action, "input": input_report(state, i), "notice": said}))
 }
 
+/// What a "join" of AN1/2 would switch on AN2. Asked whether or not the pair
+/// is linked already: a snapshot can leave it linked with its sides apart,
+/// and a join lines them up again (both reviewers, 2027-01-01). 48V counts
+/// with the 48V confirm off too: that setting is for a person's own presses.
+fn an2_changes(state: &TuxMix) -> Vec<&'static str> {
+    let ins = state.device.inputs();
+    let (Some(a), Some(b)) = (ins.first(), ins.get(1)) else {
+        return Vec::new();
+    };
+    let mut changes = Vec::new();
+    if a.phantom && !b.phantom {
+        changes.push("48V on AN2");
+    }
+    if !a.pad && b.pad {
+        changes.push("AN2's PAD off (+11 dB)");
+    }
+    if !a.mute && b.mute {
+        changes.push("AN2 unmuted");
+    }
+    changes
+}
+
+/// Why AN1/2 can't be linked from here while a person's 48V press waits for
+/// its second: that press would then power both mics (Fable, 2027-01-01).
+fn waiting_48v(state: &TuxMix) -> Option<&'static str> {
+    (0..2).any(|i| crate::app::phantom_armed(state, i)).then_some("a 48V press is waiting for its second in Audra: linking AN1/2 now would make it power both mics")
+}
+
+/// Why a script may not load this snapshot: it would leave AN1/2 linked with
+/// 48V on AN1 alone, or the PAD or the mute on AN2 alone. A load never switches 48V on,
+/// but the next start makes a linked pair's sides alike (`align_linked_pairs`).
+fn snapshot_refused(state: &TuxMix, n: usize) -> Option<&'static str> {
+    let scene = crate::app::slot_scene(state, n)?;
+    let linked = scene.settings.input_pair_link.first().copied().unwrap_or_else(|| state.device.input_pair_linked_by_default(0));
+    if !linked {
+        return None;
+    }
+    let now = state.device.inputs();
+    let (Some(a), Some(b), Some(na), Some(nb)) = (scene.inputs.first(), scene.inputs.get(1), now.first(), now.get(1)) else {
+        return None;
+    };
+    // As the load lands them (`Scene::safe_preamps`).
+    let phantom_apart = (a.phantom && na.phantom) && !(b.phantom && nb.phantom);
+    let pad_apart = !(a.pad || na.pad) && (b.pad || nb.pad);
+    let mute_apart = !a.mute && b.mute;
+    if phantom_apart || pad_apart || mute_apart {
+        return Some("this snapshot would link AN1/2 with 48V on AN1 only, or PAD or mute on AN2 only: a person has to load it in Audra");
+    }
+    if !state.device.input_pair_linked(0) {
+        return waiting_48v(state);
+    }
+    None
+}
+
 /// `strip`: a channel by its name ("PB1", "IN3"; 1-based), and one of
 /// split, join, fader, pan, pan_reset, as its controls would send it.
 fn strip(state: &mut TuxMix, cmd: &Value) -> (Task<Message>, Value) {
@@ -662,6 +732,24 @@ fn strip(state: &mut TuxMix, cmd: &Value) -> (Task<Message>, Value) {
         return (Task::none(), json!({"ok": false, "error": "Audra is locked: unlock it first"}));
     }
     let action = cmd.get("action").and_then(Value::as_str).unwrap_or("");
+    // Linking AN1/2 copies AN1's 48V, PAD and mute onto AN2. On screen a
+    // person confirms that with a second press; a script's second "join"
+    // counted as one, and put 48V on AN2 with nobody there. So it's refused
+    // here, and arms nothing: a person's first press isn't the script's to
+    // finish, nor the script's the person's.
+    if action == "join" && matches!(cid, ChannelId::Input(0 | 1)) {
+        let changes = an2_changes(state);
+        if !changes.is_empty() {
+            let what = changes.join(" \u{b7} ");
+            return (
+                Task::none(),
+                json!({"ok": false, "error": format!("linking AN1/2 would change AN2 ({what}): a person has to do it in Audra")}),
+            );
+        }
+        if let Some(why) = waiting_48v(state) {
+            return (Task::none(), json!({"ok": false, "error": why}));
+        }
+    }
     let message = match action {
         "split" => Message::StereoLinkChanged(cid, false),
         "join" => Message::StereoLinkChanged(cid, true),
@@ -783,6 +871,193 @@ mod tests {
         assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "pan", "pan": 0, "out": -1}))["ok"], false);
         state.ui_locked = true;
         assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "PB1", "action": "fader", "db": -20.0}))["ok"], false);
+    }
+
+    /// The same "link AN1/2" sent twice was its own second press: it
+    /// copied AN1's 48V onto AN2 with nobody at the unit (both reviewers,
+    /// 2027-01-01).
+    #[test]
+    fn a_script_never_copies_48v_onto_an2_by_linking() {
+        use tuxmix_core::ChannelId;
+        // With the 48V confirm on, and with it off: a script isn't a person.
+        for confirm in [true, false] {
+            // Either strip's name links the pair.
+            for strip in ["IN1", "IN2"] {
+                let mut state = crate::app::new(true, None, None);
+                state.confirm_48v = confirm;
+                let _ = state.device.set_input_pair_linked(0, false);
+                let _ = state.device.set_input_phantom(0, true);
+                let _ = state.device.set_input_phantom(1, false);
+                let on = |s: &TuxMix, i: usize| s.device.inputs()[i].phantom;
+                assert!(on(&state, 0) && !on(&state, 1) && !state.device.input_pair_linked(0), "the test's own start");
+                // All three sent first: what matters is where the 48V went.
+                let said: Vec<_> = (0..3).map(|_| ask(&mut state, json!({"cmd": "strip", "strip": strip, "action": "join"}))).collect();
+                assert!(!on(&state, 1), "48V reached AN2 (confirm {confirm}, {strip})");
+                assert!(!state.device.input_pair_linked(0));
+                assert!(said.iter().all(|r| r["ok"] == false), "refused, and said: {said:?}");
+                // The script's asking is no first press for the person either.
+                assert!(!crate::app::link_armed(&state));
+                // Nor is the person's first press the script's to finish.
+                if confirm {
+                    let _ = crate::app::update(&mut state, Message::StereoLinkChanged(ChannelId::Input(0), true));
+                    assert!(crate::app::link_armed(&state) && !on(&state, 1));
+                    let _ = ask(&mut state, json!({"cmd": "strip", "strip": strip, "action": "join"}));
+                    assert!(!on(&state, 1), "a script finished the person's first press ({strip})");
+                    // The person's own second press still links.
+                    let _ = crate::app::update(&mut state, Message::StereoLinkChanged(ChannelId::Input(0), true));
+                    assert!(on(&state, 1) && state.device.input_pair_linked(0), "the person's second press");
+                }
+            }
+        }
+    }
+
+    /// AN1 with 48V, AN2 without and the pair split, with a snapshot stored
+    /// while it was linked in slot 1.
+    fn split_with_a_linked_snapshot() -> TuxMix {
+        let mut state = crate::app::new(true, None, None);
+        let _ = state.device.set_input_pair_linked(0, true);
+        let _ = state.device.set_input_phantom(0, true);
+        state.mock_snapshots[0] = Some(state.device.capture_scene());
+        state.stored_snapshots[0] = true;
+        let _ = state.device.set_input_pair_linked(0, false);
+        let _ = state.device.set_input_phantom(1, false);
+        let ins = state.device.inputs();
+        assert!(ins[0].phantom && !ins[1].phantom && !state.device.input_pair_linked(0), "the test's own start");
+        state
+    }
+
+    /// A linked snapshot, then "join": the load left the pair linked with
+    /// AN2's 48V off, and the join lined them up (both reviewers).
+    #[test]
+    fn a_script_never_puts_48v_on_an2_through_a_snapshot() {
+        let mut state = split_with_a_linked_snapshot();
+        let loaded = ask(&mut state, json!({"cmd": "snapshot", "n": 1}));
+        let joined = ask(&mut state, json!({"cmd": "strip", "strip": "IN1", "action": "join"}));
+        assert!(!state.device.inputs()[1].phantom, "48V reached AN2: {joined}");
+        assert_eq!((loaded["ok"].clone(), joined["ok"].clone()), (json!(false), json!(false)), "{loaded} {joined}");
+        // Loaded by the person, the pair is linked with its sides apart:
+        // still not the script's to line up.
+        let _ = crate::app::update(&mut state, Message::SnapshotClicked(1));
+        assert!(state.device.input_pair_linked(0) && !state.device.inputs()[1].phantom, "the load itself");
+        for strip in ["IN1", "IN2"] {
+            let r = ask(&mut state, json!({"cmd": "strip", "strip": strip, "action": "join"}));
+            assert!(!state.device.inputs()[1].phantom, "48V reached AN2 ({strip})");
+            assert_eq!(r["ok"], false, "{r}");
+        }
+    }
+
+    /// The snapshot alone, then a start: that makes linked mics alike.
+    #[test]
+    fn a_scripts_snapshot_leaves_no_48v_for_the_next_start() {
+        let mut state = split_with_a_linked_snapshot();
+        let _ = ask(&mut state, json!({"cmd": "snapshot", "n": 1}));
+        crate::app::align_linked_pairs(&mut state);
+        assert!(!state.device.inputs()[1].phantom, "48V reached AN2 at the next start");
+        // With both sides alike, the same snapshot loads.
+        let _ = state.device.set_input_phantom(0, false);
+        let r = ask(&mut state, json!({"cmd": "snapshot", "n": 1}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(state.device.input_pair_linked(0));
+    }
+
+    /// PAD or mute on AN2 alone, a 48V press waiting, a slot that can't be
+    /// read: each refused, and nothing loaded.
+    #[test]
+    fn a_scripts_snapshot_is_refused_for_pad_mute_a_waiting_48v_and_a_bad_file() {
+        for case in ["pad", "mute", "waiting", "unreadable"] {
+            let mut state = crate::app::new(true, None, None);
+            let _ = state.device.set_input_pair_linked(0, true);
+            let _ = state.device.set_input_phantom(0, false);
+            let _ = state.device.set_input_pad(0, false);
+            let mut scene = state.device.capture_scene();
+            for ch in &mut scene.inputs[..2] {
+                ch.mute = false;
+            }
+            scene.inputs[1].mute = case == "mute";
+            state.mock_snapshots[0] = (case != "unreadable").then_some(scene);
+            state.stored_snapshots[0] = true;
+            let _ = state.device.set_input_pair_linked(0, false);
+            match case {
+                "pad" => {
+                    let _ = state.device.set_input_pad(1, true);
+                }
+                "waiting" => {
+                    state.confirm_48v = true;
+                    let _ = crate::app::update(&mut state, Message::PhantomPress(0));
+                }
+                _ => {}
+            }
+            let r = ask(&mut state, json!({"cmd": "snapshot", "n": 1}));
+            assert_eq!(r["ok"], false, "{case}: {r}");
+            assert!(!state.device.input_pair_linked(0), "{case}: loaded all the same");
+        }
+    }
+
+    /// A person's first press on the link doesn't outlive a script's snapshot.
+    #[test]
+    fn a_scripts_snapshot_drops_a_persons_first_link_press() {
+        let mut state = crate::app::new(true, None, None);
+        state.confirm_48v = true;
+        let _ = state.device.set_input_pair_linked(0, false);
+        let _ = state.device.set_input_phantom(0, true);
+        let _ = state.device.set_input_phantom(1, false);
+        state.mock_snapshots[0] = Some(state.device.capture_scene());
+        state.stored_snapshots[0] = true;
+        let _ = crate::app::update(&mut state, Message::StereoLinkChanged(tuxmix_core::ChannelId::Input(0), true));
+        assert!(crate::app::link_armed(&state), "the test's own start");
+        assert_eq!(ask(&mut state, json!({"cmd": "snapshot", "n": 1}))["ok"], true);
+        assert!(!crate::app::link_armed(&state));
+    }
+
+    /// A person's first 48V press on AN1, the pair linked by a script, the
+    /// second press: it powered both mics (Fable).
+    #[test]
+    fn a_script_never_widens_a_persons_48v_press() {
+        let mut state = crate::app::new(true, None, None);
+        state.confirm_48v = true;
+        let _ = state.device.set_input_pair_linked(0, false);
+        for i in 0..2 {
+            let _ = state.device.set_input_phantom(i, false);
+        }
+        let _ = crate::app::update(&mut state, Message::PhantomPress(0));
+        assert!(crate::app::phantom_armed(&state, 0), "the test's own start");
+        let r = ask(&mut state, json!({"cmd": "strip", "strip": "IN1", "action": "join"}));
+        let _ = crate::app::update(&mut state, Message::PhantomPress(0));
+        assert!(state.device.inputs()[0].phantom, "the person's own press");
+        assert!(!state.device.inputs()[1].phantom, "48V reached AN2: {r}");
+        assert_eq!(r["ok"], false, "{r}");
+    }
+
+    /// PAD and mute alone are refused as well.
+    #[test]
+    fn a_script_never_lifts_an2s_pad_or_mute_by_linking() {
+        for pad in [true, false] {
+            let mut state = crate::app::new(true, None, None);
+            let _ = state.device.set_input_pair_linked(0, false);
+            for i in 0..2 {
+                let _ = state.device.set_input_phantom(i, false);
+                let _ = state.device.set_input_pad(i, pad && i == 1);
+                let _ = state.device.set_mute(tuxmix_core::ChannelId::Input(i), !pad && i == 1);
+            }
+            let r = ask(&mut state, json!({"cmd": "strip", "strip": "IN1", "action": "join"}));
+            let b = &state.device.inputs()[1];
+            assert!(if pad { b.pad } else { b.mute }, "changed on AN2 (pad {pad}): {r}");
+            assert_eq!(r["ok"], false, "{r}");
+        }
+    }
+
+    /// With nothing to change on AN2, a script may link the pair.
+    #[test]
+    fn a_script_links_an12_when_nothing_changes_on_an2() {
+        let mut state = crate::app::new(true, None, None);
+        let _ = state.device.set_input_pair_linked(0, false);
+        for i in 0..2 {
+            let _ = state.device.set_input_phantom(i, false);
+        }
+        assert!(crate::app::link_an12_changes(&state).is_empty(), "the test's own start");
+        assert_eq!(ask(&mut state, json!({"cmd": "strip", "strip": "IN1", "action": "join"}))["ok"], true);
+        assert!(state.device.input_pair_linked(0));
+        assert!(!state.device.inputs()[1].phantom);
     }
 
     #[test]
